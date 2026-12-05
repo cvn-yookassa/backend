@@ -70,6 +70,11 @@
       "reason": "CREDENTIAL_NOT_CONFIGURED",
       "checked_at": "2026-12-05T18:01:21.535Z",
       "trace_id": "52dae059-7258-40a5-b524-fa2b6b12ea7e",
+      "merchant_setup": {
+        "status": "blocked",
+        "reason": "PORTAL_REQUIRES_YOOKASSA_MANAGER",
+        "observed_in": "YooKassa test profile"
+      },
       "validation": [
         {
           "kind": "test_payment",

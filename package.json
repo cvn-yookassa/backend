@@ -13,6 +13,7 @@
     "test": "node --test tests/domain/*.test.ts",
     "test:postgres": "node scripts/test-postgres.mjs",
     "probe:opencode-go": "node --env-file-if-exists=.env scripts/probe-opencode-go.ts",
+    "probe:yookassa-mcp": "node --env-file-if-exists=.env scripts/probe-yookassa-mcp.ts",
     "test:transports": "node --test tests/integration/transport.test.ts"
   },
   "dependencies": {
