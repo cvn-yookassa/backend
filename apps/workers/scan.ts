@@ -1,8 +1,9 @@
-import { first, getConfig, iso, transaction } from '../shared.ts';
+import { canonical, first, getConfig, iso, transaction } from '../shared.ts';
 import { determine, expectedReasons, facts, importOrders } from '../orders.ts';
 import { executeGraph, refundApproved } from '../graph.ts';
 import { claim, currentLease, release, tenants } from './queue.ts';
 import { allPages } from './executor.ts';
+import { decodeField, openAmount, sealAmount, sealFinancial } from '../finance.ts';
 
 const toolSet = ['orders_find_exceptions','order_get','stock_get','catalog_get','action_prepare','message_prepare'];
 
@@ -43,7 +44,7 @@ function event(response, stage, clock) {
 async function start(settings, tenant, job, ctx, upstream) {
   return transaction(settings.pool, tenant, async tx => {
     if (!await currentLease({ ...ctx, tx }, job)) return;
-    const run = await first(tx, 'SELECT * FROM scan_run WHERE id=$1 FOR UPDATE', [job.run_id]);
+    const run = await decodeField(tx, 'runSettings', await first(tx, 'SELECT * FROM scan_run WHERE id=$1 FOR UPDATE', [job.run_id]));
     if (['COMPLETE','PARTIAL','FAILED'].includes(run.response.run_state)) {
       await release({ ...ctx, tx }, job, true);
       return;
@@ -60,8 +61,10 @@ async function start(settings, tenant, job, ctx, upstream) {
     await tx.query('UPDATE scan_run SET response=$2 WHERE id=$1', [run.id, running]);
     if (upstream.rows) await importOrders(tx, tenant, upstream.rows, ctx.clock());
     const period = run.settings.period;
-    const orders = (await tx.query(`SELECT * FROM order_snapshot WHERE created_at>=$1 AND created_at<$2 ORDER BY order_ref`,
+    const sealed = (await tx.query(`SELECT * FROM order_snapshot WHERE created_at>=$1 AND created_at<$2 ORDER BY order_ref`,
       [period.from, period.to])).rows;
+    const orders = [];
+    for (const order of sealed) orders.push(await openAmount(tx, 'order', order));
     const payments = (await tx.query('SELECT * FROM payment_attempt ORDER BY id')).rows;
     const requests = (await tx.query(`SELECT r.* FROM refund_request r WHERE r.active
       ORDER BY r.order_id,r.version DESC,r.id DESC`)).rows;
@@ -163,21 +166,27 @@ async function finish(settings, tenant, ctx, job, run, observations) {
       const order = await first(tx, 'SELECT source_version FROM order_snapshot WHERE id=$1', [item.order.id]);
       if (order.source_version !== item.order.source_version) item.reasons = ['MANUAL_REVIEW'];
       if (item.payment && order.source_version === item.order.source_version) {
-        await tx.query(`UPDATE payment_attempt SET state=$2,amount_minor=$3,checked_at=$4
-          WHERE id=$1 AND checked_at<=$4`, [item.payment.id, item.payment.state, item.payment.amount_minor, ctx.clock()]);
+        const box = await sealAmount(tx, 'payment', tenant, item.payment.id, item.payment.amount_minor);
+        await tx.query(`UPDATE payment_attempt SET state=$2,amount_box=$3,checked_at=$4
+          WHERE id=$1 AND checked_at<=$4`, [item.payment.id, item.payment.state, box, ctx.clock()]);
       }
       const caseId = 'case_' + item.order.order_ref.toLowerCase();
       if (!item.reasons.length) continue;
-      const record = await first(tx, `INSERT INTO case_record (tenant_id,id,order_id,version,checked_at,facts,reasons)
+      const previous = await decodeField(tx, 'facts', await first(tx, 'SELECT * FROM case_record WHERE id=$1 FOR UPDATE', [caseId]));
+      const comparable = rows => rows.map(({ checked_at, ...fact }) => fact);
+      const changed = !previous || canonical(previous.reasons) !== canonical(item.reasons) ||
+        canonical(comparable(previous.facts)) !== canonical(comparable(item.facts));
+      const record = await first(tx, `INSERT INTO case_record (tenant_id,id,order_id,version,checked_at,facts_box,reasons)
         VALUES ($1,$2,$3,1,$4,$5,$6) ON CONFLICT (tenant_id,id) DO UPDATE SET
-          version=case_record.version+CASE WHEN case_record.reasons IS DISTINCT FROM EXCLUDED.reasons OR
-            ((case_record.facts->0) - 'checked_at'::text) IS DISTINCT FROM ((EXCLUDED.facts->0) - 'checked_at'::text) THEN 1 ELSE 0 END,
-          checked_at=EXCLUDED.checked_at,facts=EXCLUDED.facts,reasons=EXCLUDED.reasons RETURNING version`,
-        [tenant, caseId, item.order.id, ctx.clock(), JSON.stringify(item.facts), item.reasons]);
-      await tx.query('INSERT INTO run_case VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING', [
-        tenant, run.id, caseId, record.version, { order_version: item.order.source_version, facts: item.facts,
-          reasons: item.reasons, refund_request_ref: item.request?.id ?? null, graph_path: item.graph.path }
-      ]);
+          version=case_record.version+$7,checked_at=EXCLUDED.checked_at,facts_box=EXCLUDED.facts_box,
+          reasons=EXCLUDED.reasons RETURNING version`, [tenant, caseId, item.order.id, ctx.clock(),
+        await sealFinancial(tx, 'facts', tenant, [caseId], item.facts), item.reasons, changed ? 1 : 0]);
+      const snapshot = await sealFinancial(tx, 'runCase', tenant, [run.id, caseId], {
+        order_version: item.order.source_version, facts: item.facts, reasons: item.reasons,
+        refund_request_ref: item.request?.id ?? null, graph_path: item.graph.path
+      });
+      await tx.query(`INSERT INTO run_case (tenant_id,run_id,case_id,case_version,snapshot_box)
+        VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [tenant, run.id, caseId, record.version, snapshot]);
       if (item.receipts) await tx.query(`INSERT INTO receipt_snapshot VALUES ($1,$2,$3,$4)
         ON CONFLICT (tenant_id,case_id,object_ref) DO UPDATE SET response=EXCLUDED.response`,
         [tenant, caseId, item.payment.id, item.receipts]);
@@ -217,8 +226,8 @@ export async function scanTick(settings) {
     const ctx = { tenant, clock: settings.clock, trace: job.trace_id };
     const upstream = { rows: null, unavailable: false };
     if (settings.integrations.readOrders) {
-      const { settings: pinned } = await transaction(settings.pool, tenant,
-        tx => first(tx, 'SELECT settings FROM scan_run WHERE id=$1', [job.run_id]));
+      const { settings: pinned } = await transaction(settings.pool, tenant, async tx =>
+        decodeField(tx, 'runSettings', await first(tx, 'SELECT * FROM scan_run WHERE id=$1', [job.run_id])));
       try {
         upstream.rows = await settings.integrations.readOrders(tenant, {
           source_ref: pinned.profile.value?.source_ref, preset: pinned.profile.value?.settings.preset, period: pinned.period

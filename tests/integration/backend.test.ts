@@ -10,9 +10,25 @@ import { importOrders, seed } from '../../apps/orders.ts';
 import { first, migrate, transaction } from '../../apps/shared.ts';
 import { archiveVerifier, executionTick } from '../../apps/workers/executor.ts';
 import { scanTick } from '../../apps/workers/scan.ts';
+import { openAmount, sealAmount, sealFinancial, withFinanceKeys } from '../../apps/finance.ts';
+import { importFiscal } from '../../apps/fiscal.ts';
+import { fiscalClient, fiscalServer } from '../../apps/fiscal-rpc.ts';
+import { receiptTick } from '../../apps/workers/receipts.ts';
 
 const databases = JSON.parse(process.env.ORDERRESCUE_TEST_DATABASES);
-const pool = (role, max = 1) => new pg.Pool({ connectionString: databases[role], options: '-c search_path=orderrescue_app,pg_catalog', max });
+const kek = makeBox(Buffer.alloc(32, 7));
+const financeKeys = {
+  async wrap(tenant, context, dek) {
+    return { key_version: 'test-1', wrapped_dek: Buffer.from(JSON.stringify(kek.seal(
+      JSON.stringify([tenant, context]), Buffer.from(dek).toString('base64url')))) };
+  },
+  async unwrap(tenant, context, version, wrapped) {
+    assert.equal(version, 'test-1');
+    return Buffer.from(kek.open(JSON.stringify([tenant, context]), JSON.parse(Buffer.from(wrapped).toString())), 'base64url');
+  }
+};
+const pool = (role, max = 1) => withFinanceKeys(
+  new pg.Pool({ connectionString: databases[role], options: '-c search_path=orderrescue_app,pg_catalog', max }), financeKeys);
 const origin = 'https://orderrescue.test';
 const primary = { issuer: origin + '/idp/realms/orderrescue', client: 'orderrescue-web', secret: 'integration-primary' };
 const demo = { issuer: origin + '/idp/realms/orderrescue-demo', client: 'orderrescue-demo', secret: 'integration-demo' };
@@ -30,7 +46,7 @@ function createEnvironment() {
     unwrap: async (_tenant, _context, _version, dek) => dek };
   const boxes = { linkBox: makeBox(Buffer.alloc(32, 1)), box: makeBox(Buffer.alloc(32, 2)) };
   const refunds = new Map(), issued = new Map(), delivery = new Set();
-  const state = { writes: 0, refunds: 0, deliveries: 0, stock: true };
+  const state = { writes: 0, refunds: 0, deliveries: 0, stock: true, requiredFiscal: false, receiptStatus: 'succeeded' };
   const paid = ref => ({ id: ref, amount_minor: ref.includes('b3') ? 690000 : 429000, currency: 'RUB',
     status: ref.endsWith('a17') ? 'canceled' : 'succeeded' });
   const result = data => ({ ok: true, checked_at: clock().toISOString(), data });
@@ -55,10 +71,11 @@ function createEnvironment() {
       getInvoice: async (_scope, id) => issued.has(id) ? result(issued.get(id)) : { ok: false, code: 'UNAVAILABLE' },
       listRefunds: async (_scope, id) => result({ items: [...refunds.values()].filter(item => item.payment_id === id), next_cursor: null }),
       receipts: async (_scope, filter, cursor) => result({ items: [{ id: cursor ? 'check-2' : 'check-1',
-        kind: filter.payment_id ? 'payment' : 'refund', status: 'succeeded' }], next_cursor: cursor ? null : 'page-two' })
+        kind: filter.payment_id ? 'payment' : 'refund', status: state.receiptStatus }], next_cursor: cursor ? null : 'page-two' })
     },
     paymentWrite: {
-      async createRefund(attempt, { amount_minor, currency, payment_id }) {
+      async createRefund(attempt, { amount_minor, currency, payment_id, receipt }) {
+        state.lastFiscal = receipt;
         state.writes++; state.refunds++;
         const value = { id: 'refund-' + attempt.attempt_id, amount_minor, currency, payment_id, status: 'succeeded' };
         refunds.set(value.id, value);
@@ -79,6 +96,7 @@ function createEnvironment() {
         return observed(value);
       }
     },
+    requiresFiscal: tenant => tenant === 'beta' && state.requiredFiscal,
     async fixOrder(ctx, intent) {
       const fixture = pool('payment');
       try {
@@ -114,13 +132,36 @@ test('PostgreSQL and HTTP OrderRescue acceptance', async t => {
   const protectedPool = pool('protected'), archive = pool('archive'), verifier = pool('verify'), single = pool('web');
   const { keys, ports, boxes, state } = createEnvironment();
   let app;
+  let fiscalApi;
   t.after(async () => {
     if (app) await new Promise(resolve => app.close(resolve));
+    if (fiscalApi) await new Promise(resolve => fiscalApi.close(resolve));
     await Promise.all([migrator, web, scan, payment, protectedPool, archive, verifier, single].map(item => item.end()));
   });
 
+  await migrate(migrator, 3);
+  await transaction(migrator, 'legacy', async tx => {
+    await tx.query("INSERT INTO tenant VALUES ('legacy','Legacy','Europe/Moscow','demo')");
+    await tx.query(`INSERT INTO order_snapshot (tenant_id,id,order_ref,created_at,source_version,checked_at,store_state,
+      amount_minor,currency,reservation,complete,sku_ref) VALUES ('legacy','legacy_order','L100',$1,1,$1,'paid',123456789,
+      'RUB','active',true,'legacy_sku')`, [clock()]);
+    await tx.query(`INSERT INTO payment_attempt (tenant_id,id,order_id,connection_ref,provider_id,state,amount_minor,currency,checked_at)
+      VALUES ('legacy','old_pay','legacy_order','legacy-payment','legacy-external','succeeded',123456789,'RUB',$1),
+      ('legacy','other_pay','legacy_order','legacy-payment','legacy-other','succeeded',7654321,'RUB',$1)`, [clock()]);
+  });
   await migrate(migrator);
   await migrate(migrator);
+  await t.test('legacy amount is re-encrypted and context rejects swaps', async () => {
+    await transaction(migrator, 'legacy', async tx => {
+      const stored = await first(tx, "SELECT * FROM payment_attempt WHERE id='old_pay'");
+      const other = await first(tx, "SELECT * FROM payment_attempt WHERE id='other_pay'");
+      assert.equal(stored.amount_minor, undefined);
+      assert.equal(stored.amount_box.includes(Buffer.from('123456789')), false);
+      assert.equal((await openAmount(tx, 'payment', stored)).amount_minor, 123456789);
+      await assert.rejects(() => openAmount(tx, 'payment', { ...stored, amount_box: other.amount_box }));
+      await assert.rejects(() => openAmount(tx, 'payment', { ...stored, tenant_id: 'beta' }));
+    });
+  });
   const members = [
     { issuer: primary.issuer, sub: 'dual', roles: { alpha: 'manager', beta: 'manager' } },
     { issuer: primary.issuer, sub: 'alpha-manager', roles: { alpha: 'manager' } },
@@ -132,6 +173,12 @@ test('PostgreSQL and HTTP OrderRescue acceptance', async t => {
   ];
   await seed(migrator, { members, clock, keys });
   await seed(migrator, { members, clock, keys });
+  const channel = makeBox(Buffer.alloc(32, 13));
+  fiscalApi = fiscalServer(protectedPool, financeKeys, channel, clock);
+  fiscalApi.listen(0, '127.0.0.1');
+  await once(fiscalApi, 'listening');
+  const fiscalUrl = 'http://127.0.0.1:' + fiscalApi.address().port + '/internal/fiscal/resolve';
+  ports.resolveFiscal = fiscalClient(channel, fiscalUrl);
 
   const loginClaims = new Map();
   function oidcFetch(uri, options) {
@@ -228,6 +275,11 @@ test('PostgreSQL and HTTP OrderRescue acceptance', async t => {
     mutation('/v1/intents/' + i.intent_id + '/approve', s, { action_token: token }, { version: i.version, key });
   const tick = (override = {}) => executionTick({ pool: payment, clock, integrations: ports, ...boxes, ...override });
   const deliveryTick = () => executionTick({ pool: protectedPool, clock, integrations: ports, ...boxes }, 'DELIVERY');
+  async function addRefundRequest(tx, tenant, id, order, paymentRef, amount, version) {
+    const box = await sealAmount(tx, 'refundRequest', tenant, id, amount);
+    await tx.query(`INSERT INTO refund_request (tenant_id,id,order_id,payment_id,amount_box,version)
+      VALUES ($1,$2,$3,$4,$5,$6)`, [tenant,id,order,paymentRef,box,version]);
+  }
 
   async function publishReceipts(mutate = item => item) {
     const pending = (await verifier.query(`SELECT j.* FROM orderrescue_archive.jobs j
@@ -318,6 +370,22 @@ test('PostgreSQL and HTTP OrderRescue acceptance', async t => {
 
   let bIntent, previousApprovalToken;
   await scenario('UC-06 B31 manager handoff, archive gate and refund balance', async () => {
+    state.requiredFiscal = true;
+    state.receiptStatus = 'pending';
+    const data = refundInput('b31', b31.case_version, 'rr_b31_1', 90000);
+    const unavailable = await mutation('/v1/cases/case_b31/intents', betaManager, data);
+    assert.equal(unavailable.body?.code, 'FISCAL_RECIPE_REQUIRED');
+    const raw = { tenant_ref: 'beta', order_ref: 'B31', order_version: 1, type: 'REFUND', refund_request_ref: 'rr_b31_1',
+      refund_request_version: 1, version: 1, mode: 'with_receipt', receipt: { customer: { email: 'fiscal-marker@example.test' },
+        items: [{ line_ref: 'item_b31', description: 'fixture-line', quantity: '1',
+          unit_amount: { amount_minor: 90000, currency: 'RUB' }, vat_code: 1, measure: 'piece',
+          payment_subject: 'commodity', payment_mode: 'full_payment' }], internet: true, tax_system_code: 1 } };
+    await importFiscal(protectedPool, financeKeys, [raw]);
+    const stored = await transaction(protectedPool, 'beta', tx => first(tx, 'SELECT envelope FROM fiscal_recipe'));
+    assert.equal(stored.envelope.includes(Buffer.from(raw.receipt.customer.email)), false);
+    const unauthorized = await fetch(fiscalUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tenant_ref: 'beta', intent_id: 'any' }) });
+    assert.equal(unauthorized.status, 403);
     bIntent = await prep(betaManager, 'b31', refundInput('b31', b31.case_version, 'rr_b31_1', 90000));
     assert.equal(bIntent.eligible_role, 'owner');
     assert.equal(bIntent.action_token, undefined);
@@ -336,6 +404,7 @@ test('PostgreSQL and HTTP OrderRescue acceptance', async t => {
     time += 3001;
     await tick();
     assert.equal(state.refunds, 1);
+    assert.deepEqual(state.lastFiscal, raw.receipt);
     time += 3001;
     await tick();
     const result = await get(betaOwner, bIntent.intent_id);
@@ -344,12 +413,18 @@ test('PostgreSQL and HTTP OrderRescue acceptance', async t => {
     assert.equal(cas.body.refund_requests[0].available_minor, 600000);
     const duplicate = await prep(betaManager, 'b31', refundInput('b31', b31.case_version, 'rr_b31_1', 90000));
     assert.equal(duplicate.intent_id, bIntent.intent_id);
+    state.requiredFiscal = false;
   });
 
   await scenario('UC-07 receipt filter, visibility and all pages', async () => {
     const r = await request('/v1/cases/case_b31/receipts?object_ref=' + bIntent.intent_id, betaManager);
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.deepEqual(r.body.items.map(item => item.kind), ['refund','refund']);
+    assert.ok(r.body.items.every(item => item.status === 'pending'));
+    state.receiptStatus = 'succeeded';
+    await receiptTick({ pool: scan, clock, integrations: ports });
+    const refreshed = await request('/v1/cases/case_b31/receipts?object_ref=' + bIntent.intent_id, betaManager);
+    assert.ok(refreshed.body.items.every(item => item.status === 'succeeded'));
     assert.equal((await request('/v1/cases/case_b31/receipts?object_ref=pay_a17', betaManager)).status, 404);
   });
 
@@ -401,14 +476,19 @@ test('PostgreSQL and HTTP OrderRescue acceptance', async t => {
 
   await scenario('UC-06, UC-09 concurrent reservations and restart after dispatch', async () => {
     await transaction(migrator, 'alpha', async tx => {
-      await tx.query(`INSERT INTO order_snapshot SELECT tenant_id,'order_a21','A21',created_at,source_version,checked_at,
-        store_state,amount_minor,currency,reservation,complete,'sku_a21',NULL FROM order_snapshot WHERE id='order_a19'`);
-      await tx.query(`INSERT INTO payment_attempt SELECT tenant_id,'pay_a21','order_a21',connection_ref,
-        'fixture_pay_a21',state,amount_minor,currency,checked_at FROM payment_attempt WHERE id='pay_a19'`);
-      await tx.query(`INSERT INTO case_record SELECT tenant_id,'case_a21','order_a21',1,checked_at,'[]'::jsonb,reasons
-        FROM case_record WHERE id='case_a19'`);
-      await tx.query(`INSERT INTO refund_request (tenant_id,id,order_id,payment_id,amount_minor,version)
-        VALUES ('alpha','rr_a21_1','order_a21','pay_a21',300000,1),('alpha','rr_a21_2','order_a21','pay_a21',300000,2)`);
+      await tx.query(`INSERT INTO order_snapshot (tenant_id,id,order_ref,created_at,source_version,checked_at,
+        store_state,amount_box,currency,reservation,complete,sku_ref,subject_ref)
+        SELECT tenant_id,'order_a21','A21',created_at,source_version,checked_at,store_state,$1,currency,
+        reservation,complete,'sku_a21',NULL FROM order_snapshot WHERE id='order_a19'`,
+        [await sealAmount(tx, 'order', 'alpha', 'order_a21', 429000)]);
+      await tx.query(`INSERT INTO payment_attempt (tenant_id,id,order_id,connection_ref,provider_id,state,amount_box,currency,checked_at)
+        SELECT tenant_id,'pay_a21','order_a21',connection_ref,'fixture_pay_a21',state,$1,currency,checked_at
+        FROM payment_attempt WHERE id='pay_a19'`, [await sealAmount(tx, 'payment', 'alpha', 'pay_a21', 429000)]);
+      await tx.query(`INSERT INTO case_record (tenant_id,id,order_id,version,checked_at,facts_box,reasons)
+        SELECT tenant_id,'case_a21','order_a21',1,checked_at,$1,reasons FROM case_record WHERE id='case_a19'`,
+        [await sealFinancial(tx, 'facts', 'alpha', ['case_a21'], [])]);
+      await addRefundRequest(tx, 'alpha', 'rr_a21_1', 'order_a21', 'pay_a21', 300000, 1);
+      await addRefundRequest(tx, 'alpha', 'rr_a21_2', 'order_a21', 'pay_a21', 300000, 2);
     });
     const r = await request('/v1/cases/case_a21', alphaManager);
     const left = await prep(alphaManager, 'a21', refundInput('a21', r.body.case_version, 'rr_a21_1', 300000));
@@ -431,14 +511,16 @@ test('PostgreSQL and HTTP OrderRescue acceptance', async t => {
     time += 3001;
     await tick();
     assert.equal(state.writes, before + 1);
-    const reserved = await transaction(migrator, 'alpha', tx => first(tx,
-      "SELECT sum(amount_minor)::int AS amount FROM refund_record WHERE payment_id='pay_a21' AND state='UNKNOWN'"));
-    assert.equal(reserved.amount, 300000);
+    const reserved = await transaction(migrator, 'alpha', async tx => {
+      const { rows } = await tx.query("SELECT * FROM refund_record WHERE payment_id='pay_a21' AND state='UNKNOWN'");
+      assert.equal(rows.length, 1);
+      return openAmount(tx, 'refund', rows[0]);
+    });
+    assert.equal(reserved.amount_minor, 300000);
   });
 
   await scenario('UC-09 expired authorization stays unsent with late archive receipt', async () => {
-    await transaction(migrator, 'beta', tx => tx.query(`INSERT INTO refund_request
-      (tenant_id,id,order_id,payment_id,amount_minor,version) VALUES ('beta','rr_b31_2','order_b31','pay_b31',100000,2)`));
+    await transaction(migrator, 'beta', tx => addRefundRequest(tx, 'beta', 'rr_b31_2', 'order_b31', 'pay_b31', 100000, 2));
     const r = await request('/v1/cases/case_b31', betaManager);
     const next = await prep(betaOwner, 'b31', refundInput('b31', r.body.case_version, 'rr_b31_2', 100000));
     assert.equal((await approve(betaOwner, next, previousApprovalToken)).status, 403);

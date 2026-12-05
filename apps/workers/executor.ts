@@ -3,6 +3,7 @@ import { audit, first, getConfig, iso, plus, transaction } from '../shared.ts';
 import { archiveProjection, getIntent, intentBasis, lockIntentScope } from '../api/intents.ts';
 import { creation, monetary } from '../orders.ts';
 import { claim, currentLease, release, tenants } from './queue.ts';
+import { openAmount, sealAmount } from '../finance.ts';
 
 const terminal = new Set(['SUCCEEDED','FAILED','STALE','EXPIRED','REJECTED']);
 const payKind = { REFUND: 'refund', ISSUE_PAYMENT: 'payment', ISSUE_INVOICE: 'invoice' };
@@ -50,7 +51,7 @@ async function preflight(ctx, intent, settings) {
   if (intent.type === 'SEND_MESSAGE') return { retry: false };
   if (settings.integrations.freshOrder) {
     const facts = await transaction(settings.pool, ctx.tenant, async tx => ({
-      order: await first(tx, 'SELECT * FROM order_snapshot WHERE id=$1', [intent.order_id]),
+      order: await openAmount(tx, 'order', await first(tx, 'SELECT * FROM order_snapshot WHERE id=$1', [intent.order_id])),
       profile: (await getConfig(tx, 'profile')).value
     }));
     try {
@@ -58,7 +59,8 @@ async function preflight(ctx, intent, settings) {
     } catch { return { retry: true }; }
   }
   const payment = intent.payment_id
-    ? await transaction(settings.pool, ctx.tenant, tx => first(tx, 'SELECT * FROM payment_attempt WHERE id=$1', [intent.payment_id]))
+    ? await transaction(settings.pool, ctx.tenant, async tx => openAmount(tx, 'payment',
+      await first(tx, 'SELECT * FROM payment_attempt WHERE id=$1', [intent.payment_id])))
     : null;
   const scope = providerScope(ctx, payment);
   const reading = settings.integrations.paymentRead;
@@ -83,6 +85,22 @@ async function preflight(ctx, intent, settings) {
   return { payment, scope };
 }
 
+async function fiscalProof(ctx, intent, job, adapters, proof) {
+  if (!monetary.has(intent.type) || proof.retry || proof.stale) return proof;
+  const required = await adapters.requiresFiscal?.(ctx.tenant, proof.scope?.connection_ref);
+  if (!intent.fiscal_recipe_ref) return required ? { ...proof, stale: true } : proof;
+  const answer = await adapters.resolveFiscal?.(ctx, intent, job);
+  if (answer?.status === 'invalid') return { ...proof, stale: true };
+  if (answer?.status !== 'ready') return { ...proof, retry: true };
+  if (answer.data.mode === 'automatic_full_refund') {
+    if (intent.type !== 'REFUND' || proof.payment?.amount_minor !== intent.preview.amount_minor ||
+        proof.external.some(row => row.status !== 'canceled')) return { ...proof, stale: true };
+    return proof;
+  }
+  if (answer.data.mode !== 'with_receipt' || !answer.data.receipt) return { ...proof, stale: true };
+  return { ...proof, fiscalReceipt: answer.data.receipt };
+}
+
 async function transition(ctx, intent, state, change = {}) {
   const hasProvider = Object.hasOwn(change, 'provider');
   const current = await first(ctx.tx, `UPDATE action_intent SET state=$3,version=version+1,observed_at=$4,
@@ -101,7 +119,7 @@ async function transition(ctx, intent, state, change = {}) {
   await audit(ctx, 'intent.' + state.toLowerCase(), {
     caseId: intent.case_id, intentId: intent.id, refundRequestId: intent.refund_request_id
   });
-  return current;
+  return { ...current, preview: intent.preview };
 }
 
 function completeArchiveMarker(ctx, intent, version) {
@@ -164,14 +182,16 @@ async function send(ctx, job, intent, proof, settings) {
     capability_version: intent.capability_version };
   const amount = { amount_minor: intent.preview.amount_minor, currency: 'RUB' };
   const description = 'OrderRescue ' + intent.attempt_ref;
-  const fiscal = await adapters.fiscal?.(ctx, intent);
-  if (fiscal?.required && !fiscal.receipt) return { outcome: 'rejected', definitive: true, reason_code: 'CAPABILITY_OFF' };
-  const receipt = fiscal?.receipt ? { receipt: fiscal.receipt } : {};
+  const fiscal = proof.fiscalReceipt;
+  const receipt = fiscal ? { receipt: fiscal } : {};
   if (intent.type === 'REFUND') return writer.createRefund(attempt, {
     ...amount, payment_id: proof.payment.provider_id, description, ...receipt
   });
   if (intent.type === 'ISSUE_INVOICE') {
-    const suppliedInvoice = await adapters.invoiceInput(ctx, intent);
+    const suppliedInvoice = fiscal ? {
+      cart: fiscal.items.map(line => ({ description: line.description, price: line.unit_amount, quantity: Number(line.quantity) })),
+      expires_at: iso(plus(ctx.clock(), 900000))
+    } : await adapters.invoiceInput(ctx, intent);
     if (!suppliedInvoice) return { outcome: 'rejected', definitive: true, reason_code: 'CAPABILITY_OFF' };
     return writer.createInvoice(attempt, { ...suppliedInvoice, ...amount, ...receipt });
   }
@@ -207,7 +227,7 @@ async function observe(ctx, job, intent, settings) {
     return { state: final ?? 'UNKNOWN', provider, providerState: state };
   }
   const payment = intent.payment_id && await transaction(settings.pool, ctx.tenant,
-    tx => first(tx, 'SELECT * FROM payment_attempt WHERE id=$1', [intent.payment_id]));
+    async tx => openAmount(tx, 'payment', await first(tx, 'SELECT * FROM payment_attempt WHERE id=$1', [intent.payment_id])));
   const scope = providerScope(ctx, payment);
   const read = adapters.paymentRead;
   let externalId = intent.provider_ref;
@@ -252,10 +272,13 @@ async function persist(context, job, candidate, result, settings) {
     if (result.receipts) await tx.query(`INSERT INTO receipt_snapshot VALUES ($1,$2,$3,$4)
       ON CONFLICT (tenant_id,case_id,object_ref) DO UPDATE SET response=EXCLUDED.response`,
       [ctx.tenant, intent.case_id, intent.id, result.receipts]);
-    if (result.paidId) await tx.query(`INSERT INTO payment_attempt (tenant_id,id,order_id,connection_ref,provider_id,
-      state,amount_minor,currency,checked_at) VALUES ($1,$2,$3,$4,$5,'succeeded',$6,$7,$8)
-      ON CONFLICT (tenant_id,connection_ref,provider_id) DO NOTHING`, [ctx.tenant, intent.id, intent.order_id,
-      result.connection, result.paidId, intent.preview.amount_minor, intent.preview.currency, ctx.clock()]);
+    if (result.paidId) {
+      const box = await sealAmount(tx, 'payment', ctx.tenant, intent.id, intent.preview.amount_minor, intent.preview.currency);
+      await tx.query(`INSERT INTO payment_attempt (tenant_id,id,order_id,connection_ref,provider_id,
+        state,amount_box,currency,checked_at) VALUES ($1,$2,$3,$4,$5,'succeeded',$6,$7,$8)
+        ON CONFLICT (tenant_id,connection_ref,provider_id) DO NOTHING`, [ctx.tenant, intent.id, intent.order_id,
+        result.connection, result.paidId, box, intent.preview.currency, ctx.clock()]);
+    }
     if (result.state !== intent.state || (result.provider && (result.provider !== intent.provider_ref ||
         result.providerState !== intent.provider_state))) {
       await transition(ctx, intent, result.state, {
@@ -271,7 +294,7 @@ async function processJob(job, tenant, settings) {
   const ctx = { tenant, clock: settings.clock, trace: job.trace_id };
   const candidate = await transaction(settings.pool, tenant, tx => getIntent(tx, job.intent_id));
   const proof = candidate.state === 'APPROVED' && candidate.expires_at > ctx.clock()
-    ? await preflight(ctx, candidate, settings) : {};
+    ? await fiscalProof(ctx, candidate, job, settings.integrations, await preflight(ctx, candidate, settings)) : {};
   const decision = await begin(ctx, job, candidate, proof, settings);
   if (!decision?.intent) return;
   const { intent } = decision;

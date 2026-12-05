@@ -6,6 +6,8 @@ import { canonical, digest, fail, first, getConfig, iso, secret, transaction } f
 import type { PaymentRead } from '../packages/contracts/ports.ts';
 import { archiveVerifier } from './workers/executor.ts';
 import { fileOrderSource } from './source-files.ts';
+import { createOpenCodeGoGateway, isOpenCodeGoEndpoint, openCodeGoCredential } from './providers/opencode-go.ts';
+import { fiscalClient } from './fiscal-rpc.ts';
 
 const unavailable = () => ({ ok: false, code: 'UNAVAILABLE' });
 export function readProxy(url, token): PaymentRead {
@@ -44,6 +46,28 @@ export async function seedKeys() {
   return adapters.createKeyService({ url: process.env.BAO_URL, token: () => secret('BAO_WRAP_TOKEN') }, 'protected');
 }
 
+export async function fiscalOpenKeys() {
+  const root = process.env.ORDERRESCUE_ADAPTERS_ROOT;
+  if (!root || !process.env.BAO_URL || !process.env.BAO_OPEN_TOKEN_FILE) return null;
+  const adapters = await import(pathToFileURL(resolve(root, 'index.js')).href);
+  return adapters.createKeyService({ url: process.env.BAO_URL, token: () => secret('BAO_OPEN_TOKEN') }, 'protected');
+}
+
+export async function financeKeys() {
+  const root = process.env.ORDERRESCUE_ADAPTERS_ROOT;
+  const url = process.env.BAO_URL;
+  if (!root || !url || !process.env.BAO_FINANCE_TOKEN_FILE) return null;
+  const adapters = await import(pathToFileURL(resolve(root, 'index.js')).href);
+  function forTenant(tenant) {
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(tenant)) throw new Error('FINANCE_TENANT_INVALID');
+    return adapters.createKeyService({ url, token: () => secret('BAO_FINANCE_TOKEN') }, 'finance-' + tenant);
+  }
+  return {
+    wrap: (tenant, context, dek) => forTenant(tenant).wrap(tenant, context, dek),
+    unwrap: (tenant, context, version, wrapped) => forTenant(tenant).unwrap(tenant, context, version, wrapped)
+  };
+}
+
 function origins(name: string) {
   return new Set((process.env[name] ?? '').split(',').map(value => value.trim()).filter(Boolean)
     .map(value => new URL(value).origin));
@@ -62,6 +86,7 @@ export async function integrationSettings(role, pool, clock) {
   const pkg = root ? await load('index') : null;
   const box = await configuredBox('APP_CONFIG_KEY');
   const linkBox = await configuredBox('APP_LINK_KEY');
+  const fiscalBox = role === 'payment-worker' && await configuredBox('APP_FISCAL_TRANSPORT_KEY');
   const readerUrl = process.env.PAYMENT_READER_URL;
   const readerToken = await secret('PAYMENT_READER_AUTH');
   const paymentPem = await secret('ARCHIVE_PUBLIC_KEY');
@@ -112,12 +137,23 @@ export async function integrationSettings(role, pool, clock) {
       base_url: endpoint.base_url, model_id: revision.model_id, credential: revision.credential_ref
     };
   }
-  const model = modelGateway(async (s, revision) => transaction(pool, s.tenant_ref, async tx => {
+  const findModel = async (s, revision) => transaction(pool, s.tenant_ref, async tx => {
     const row = (await getConfig(tx, 'provider:' + revision)).value;
     if (!row || row.status !== 'READY') return;
     const endpoint = (await getConfig(tx, 'endpoint:' + row.endpoint_ref)).value;
     if (endpoint) return modelBinding(s.tenant_ref, row, endpoint);
-  }));
+  });
+  const openCodeGo = lookup => pkg && createOpenCodeGoGateway(pkg.createModelGateway, { ...modelOptions, lookup },
+    { jsonMode: process.env.OPENCODE_GO_JSON_MODE ?? 'json_object' });
+  const standardModels = modelGateway(findModel);
+  const goModels = openCodeGo(findModel);
+  const model = pkg && {
+    async generate(ctx, ...args) {
+      const active = await findModel(ctx, ctx.provider_revision);
+      if (!active) return { ok: false, code: 'SECRET_REVOKED' };
+      return (isOpenCodeGoEndpoint(active.base_url) ? goModels : standardModels).generate(ctx, ...args);
+    }
+  };
 
   async function warehouse(ctx, skill, order, checkOnly = false) {
     if (!pkg || !resolver) return unavailable();
@@ -149,8 +185,8 @@ export async function integrationSettings(role, pool, clock) {
   return {
     paymentRead, paymentWrite: writer, archive: paymentPem ? archiveVerifier(paymentPem, process.env.ARCHIVE_SIGNER_ID) : null,
     model, warehouse,
-    endpointAllowed: url => url.protocol === 'https:' && !url.username && !url.password && !url.search &&
-      !url.hash && modelOrigins.has(url.origin),
+    endpointAllowed: url => isOpenCodeGoEndpoint(url.href) || (url.protocol === 'https:' &&
+      !url.username && !url.password && !url.search && !url.hash && modelOrigins.has(url.origin)),
     async checkConnection(tenant, input, now) {
       const payment = await paymentRead?.capabilities(scope(tenant));
       const codes = { create_payment: 'ISSUE_PAYMENT', create_invoice: 'ISSUE_INVOICE', create_refund: 'REFUND',
@@ -163,24 +199,29 @@ export async function integrationSettings(role, pool, clock) {
       return { mapping_errors: shop?.mapping_errors ?? ['ORDER_SOURCE_UNAVAILABLE'],
         schema_hash: payment?.ok ? payment.data.schema_hash : digest('unavailable'), capabilities };
     },
-    async storeCredential(tenant, provider, revision, value) {
+    async storeCredential(tenant, provider, revision, value, endpoint) {
+      if (isOpenCodeGoEndpoint(endpoint.base_url)) {
+        if (value !== openCodeGoCredential) fail(422, 'OPENCODE_GO_CREDENTIAL_REFERENCE_REQUIRED', 'credential');
+        return { source: openCodeGoCredential };
+      }
       if (!box || value.length > 8192) fail(422, 'CREDENTIAL_STORAGE_UNAVAILABLE', 'credential');
       const code = provider + ':' + revision;
       return { revision: code, envelope: box.seal('model:' + tenant + ':' + code, value) };
     },
     async checkProvider(tenant, revision, endpoint) {
       const binding = modelBinding(tenant, revision, endpoint);
-      const gateway = modelGateway(async () => binding);
+      const lookup = async () => binding;
+      const gateway = isOpenCodeGoEndpoint(endpoint.base_url) ? openCodeGo(lookup) : modelGateway(lookup);
       const result = await gateway?.check(scope(tenant), binding.target.binding_revision);
       return result?.ok ? result.data : { status: 'FAILED', reason_code: result?.code ?? 'UNAVAILABLE' };
     },
     checkWarehouse: (ctx, skill) => warehouse(ctx, skill, null, true),
     readOrders: sourceModule?.readOrders,
     freshOrder: sourceModule?.freshOrder,
-    fiscal: async (ctx, intent) => {
-      if (sourceModule?.fiscal) return sourceModule.fiscal(ctx, intent);
-      return { required: config.payment?.some(binding => binding.tenant_ref === ctx.tenant && binding.requires_fiscal) };
-    },
+    requiresFiscal: (tenant, connection) => Boolean([...(config.fiscalRequired ?? []), ...(config.payment ?? [])]
+      .some(binding => binding.tenant_ref === tenant && (binding.connection_ref ?? connection) === connection &&
+        binding.requires_fiscal === true)),
+    resolveFiscal: fiscalBox ? fiscalClient(fiscalBox, process.env.FISCAL_INTERNAL_URL) : undefined,
     proveCreation: (ctx, intent, payment) => sourceModule?.proveCreation?.(ctx, intent, payment, paymentRead) ?? false,
     invoiceInput: (ctx, intent) => sourceModule?.invoiceInput?.(ctx, intent) ?? null,
     verifyCandidate: (ctx, intent, candidate, s) => sourceModule?.verifyCandidate?.(ctx, intent, candidate, s) ?? false,

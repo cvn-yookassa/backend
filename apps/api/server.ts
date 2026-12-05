@@ -6,6 +6,7 @@ import { configuration, flows, providers, skills } from './admin.ts';
 import { materializeIntent, approve, getIntent, outcome, prepare, reconcile, reject } from './intents.ts';
 import { publicViews, runView, startRun } from './runs.ts';
 import { caseView, inspectReceipts } from '../orders.ts';
+import { decodeField, sealFinancial } from '../finance.ts';
 
 const ownerPaths = /^(?:\/v1\/(?:profiles|connections|ai|response-flows|skills|audit)(?:\/|$)|\/v1\/(?:dashboard\/revisions|evidence\/policy)$)/;
 const managers = new Set([
@@ -106,13 +107,15 @@ export async function makeServer(pool, settings) {
           [member, route.id, keyHash]);
         if (found && found.expires_at > clock()) {
           if (found.body_hash !== bodyHash) fail(409, 'IDEMPOTENCY_CONFLICT');
-          return materializeIntent(ctx, found.response);
+          return materializeIntent(ctx, (await decodeField(tx, 'dedup', found)).response);
         }
         const response = validResponse(route, await dispatch(ctx));
-        await tx.query(`INSERT INTO request_dedup VALUES ($1,$2,$3,$4,$5,$6,$7)
+        const responseBox = await sealFinancial(tx, 'dedup', tenant, [member, route.id, keyHash], response);
+        await tx.query(`INSERT INTO request_dedup (tenant_id,member_id,route,key_hash,body_hash,response_box,expires_at)
+          VALUES ($1,$2,$3,$4,$5,$6,$7)
           ON CONFLICT (tenant_id,member_id,route,key_hash) DO UPDATE SET body_hash=EXCLUDED.body_hash,
-          response=EXCLUDED.response,expires_at=EXCLUDED.expires_at`,
-          [tenant, member, route.id, keyHash, bodyHash, response, plus(clock(), 86400000)]);
+          response_box=EXCLUDED.response_box,expires_at=EXCLUDED.expires_at`,
+          [tenant, member, route.id, keyHash, bodyHash, responseBox, plus(clock(), 86400000)]);
         return materializeIntent(ctx, response);
       });
       respond(res, validResponse(route, result), trace);

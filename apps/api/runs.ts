@@ -1,6 +1,7 @@
 import { audit, enqueue, fail, first, getConfig, iso, object, plus, putConfig, ref } from '../shared.ts';
 import { success } from './contract.ts';
 import { defaultGraph } from '../graph.ts';
+import { sealFinancial } from '../finance.ts';
 
 export const emptyComparison = { source: 'unavailable', pair_count: 0, protocol: 'diagnosis_v1',
   manual: null, assisted: null, delta_seconds: null, reduction_pct: null };
@@ -69,7 +70,8 @@ export async function startRun(ctx) {
     totals: emptyTotals, comparison: emptyComparison, cases: [],
     events: [{ seq: 1, stage_code: 'QUEUED', occurred_at: iso(at) }], last_seq: 1, next_cursor: null,
     ui: { ui_version: 'ui.v1', component: 'case_list' } };
-  await ctx.tx.query('INSERT INTO scan_run VALUES ($1,$2,$3,$4,$5,$6)', [ctx.tenant, id, ctx.member, at, settings, response]);
+  await ctx.tx.query(`INSERT INTO scan_run (tenant_id,id,member_id,started_at,settings_box,response) VALUES ($1,$2,$3,$4,$5,$6)`,
+    [ctx.tenant, id, ctx.member, at, await sealFinancial(ctx.tx, 'runSettings', ctx.tenant, [id], settings), response]);
   await enqueue(ctx, 'SCAN', id, 1);
   return success({ run_id: id, state: 'QUEUED', poll_after_ms: 500 }, 202);
 }
@@ -155,7 +157,7 @@ export async function publicViews(ctx) {
     case 'get_v1_evidence_audit': {
       const q = ctx.query;
       const run = await loadRun(ctx, q.run_id);
-      const stored = await first(ctx.tx, 'SELECT snapshot FROM run_case WHERE run_id=$1 AND case_id=$2', [run.id, q.case_id]);
+      const stored = await first(ctx.tx, 'SELECT 1 FROM run_case WHERE run_id=$1 AND case_id=$2', [run.id, q.case_id]);
       if (!stored) fail(404, 'OBJECT_NOT_FOUND');
       if (q.before_seq !== run.response.before_seq) fail(409, 'SNAPSHOT_MISMATCH');
       const policy = await getConfig(ctx.tx, 'evidence-policy', { depth: 10 });

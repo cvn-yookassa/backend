@@ -1,6 +1,7 @@
 import { audit, canonical, digest, enqueue, equal, fail, first, iso, lockScope, mac, match, object, plus, ref } from '../shared.ts';
-import { availableRefund, caseFacts, creation, currentPolicy, determine, monetary, orderBasis } from '../orders.ts';
+import { availableRefund, caseFacts, creation, currentPolicy, determine, fiscalReference, monetary, orderBasis } from '../orders.ts';
 import { success } from './contract.ts';
+import { decodeField, openAmount, sealAmount, sealFinancial } from '../finance.ts';
 
 export const accepted = intent => ({ intent_id: intent.id, version: intent.version, intent_state: intent.state });
 const ranks = { viewer: 0, manager: 1, owner: 2 };
@@ -10,7 +11,8 @@ export const archiveProjection = intent => digest(canonical({
   case_version: intent.case_version, payment_id: intent.payment_id, refund_request_id: intent.refund_request_id,
   refund_request_version: intent.refund_request_version, source_intent_id: intent.source_intent_id,
   subject_version: intent.subject_version, policy_version: intent.policy_version, capability_version: intent.capability_version,
-  business_key: intent.business_key, preview: intent.preview, expires_at: iso(intent.expires_at)
+  business_key: intent.business_key, preview: intent.preview, expires_at: iso(intent.expires_at),
+  ...(intent.fiscal_recipe_ref && { fiscal_recipe_ref: intent.fiscal_recipe_ref })
 }));
 
 function actionToken(ctx, intent) {
@@ -22,7 +24,8 @@ async function allowedToken(ctx, intent) {
   if (intent.state !== 'PREPARED' || intent.expires_at <= ctx.clock() || !approver(intent, ctx.role)) return;
   const policy = await currentPolicy(ctx.tx, ctx.tenant);
   const c = await caseFacts(ctx.tx, intent.case_id);
-  if (policy.version === intent.policy_version && c.version === intent.case_version && c.source_version === intent.order_version) {
+  if (policy.version === intent.policy_version && c.version === intent.case_version && c.source_version === intent.order_version &&
+      (!monetary.has(intent.type) || await fiscalReference(ctx.tx, intent) === intent.fiscal_recipe_ref)) {
     return actionToken(ctx, intent);
   }
 }
@@ -50,7 +53,8 @@ export async function materializeIntent(ctx, result) {
 }
 
 export async function getIntent(tx, id, lock = false) {
-  return object(await first(tx, 'SELECT * FROM action_intent WHERE id=$1' + (lock ? ' FOR UPDATE' : ''), [id]));
+  return decodeField(tx, 'preview',
+    object(await first(tx, 'SELECT * FROM action_intent WHERE id=$1' + (lock ? ' FOR UPDATE' : ''), [id])));
 }
 
 export function outcome(intent) {
@@ -76,7 +80,8 @@ export async function prepare(ctx) {
   const payment = input.type === 'REFUND' ? await first(ctx.tx,
     'SELECT * FROM payment_attempt WHERE id=$1 AND order_id=$2', [input.payment_ref, c.order_id]) : null;
   if (input.type === 'REFUND' && !payment) fail(404, 'OBJECT_NOT_FOUND');
-  await lockScope(ctx.tx, payment ? 'payment' : 'order', payment?.id ?? c.order_id);
+  await lockScope(ctx.tx, 'order', c.order_id);
+  if (payment) await lockScope(ctx.tx, 'payment', payment.id);
   c = await caseFacts(ctx.tx, ctx.params.id);
   if (c.version !== input.expected_case_version) fail(409, 'CASE_VERSION_CHANGED', 'expected_case_version');
   if (c.reasons.includes('MANUAL_REVIEW') && input.type !== 'SEND_MESSAGE') mismatch('type');
@@ -89,13 +94,15 @@ export async function prepare(ctx) {
   let eligible = 'manager';
 
   if (payment) {
-    refund = await first(ctx.tx, `SELECT * FROM refund_request WHERE id=$1 AND order_id=$2 AND payment_id=$3 AND active`,
-      [input.refund_request_ref, c.order_id, payment.id]);
+    refund = await openAmount(ctx.tx, 'refundRequest', await first(ctx.tx,
+      'SELECT * FROM refund_request WHERE id=$1 AND order_id=$2 AND payment_id=$3 AND active',
+      [input.refund_request_ref, c.order_id, payment.id]));
     if (!refund) fail(404, 'OBJECT_NOT_FOUND');
-    const fresh = await first(ctx.tx, 'SELECT * FROM payment_attempt WHERE id=$1', [payment.id]);
+    const fresh = await openAmount(ctx.tx, 'payment',
+      await first(ctx.tx, 'SELECT * FROM payment_attempt WHERE id=$1', [payment.id]));
     if (fresh.state !== 'succeeded' || fresh.amount_minor !== c.amount_minor || fresh.currency !== c.currency) mismatch('payment_ref');
-    const existing = await first(ctx.tx, `SELECT i.* FROM refund_record r JOIN action_intent i
-      ON (i.tenant_id,i.id)=(r.tenant_id,r.intent_id) WHERE r.business_key=$1`, ['refund:' + payment.id + ':' + refund.id]);
+    const existing = await decodeField(ctx.tx, 'preview', await first(ctx.tx, `SELECT i.* FROM refund_record r JOIN action_intent i
+      ON (i.tenant_id,i.id)=(r.tenant_id,r.intent_id) WHERE r.business_key=$1`, ['refund:' + payment.id + ':' + refund.id]));
     if (existing) {
       if (input.mode === 'partial' && existing.preview.amount_minor !== input.requested_minor) mismatch('requested_minor');
       return success(previewView(existing), 200, existing.version);
@@ -122,27 +129,34 @@ export async function prepare(ctx) {
 
   const business = refund ? 'refund:' + payment.id + ':' + refund.id :
     [input.type, c.order_id, source?.id ?? c.source_version, source ? preview.template_id : ''].join(':');
-  const existing = await first(ctx.tx, `SELECT * FROM action_intent WHERE business_key=$1 AND
-    state IN ('PREPARED','APPROVED','SENDING','SUBMITTED','UNKNOWN','SUCCEEDED')`, [business]);
+  const fiscalRecipe = await fiscalReference(ctx.tx, { type: input.type, order_id: c.order_id, order_version: c.source_version,
+    refund_request_id: refund?.id, refund_request_version: refund?.version });
+  if (!fiscalRecipe && monetary.has(input.type) && await ctx.integrations.requiresFiscal?.(ctx.tenant, payment?.connection_ref ?? basis.payment?.connection_ref)) {
+    fail(409, 'FISCAL_RECIPE_REQUIRED');
+  }
+  const existing = await decodeField(ctx.tx, 'preview', await first(ctx.tx, `SELECT * FROM action_intent WHERE business_key=$1 AND
+    state IN ('PREPARED','APPROVED','SENDING','SUBMITTED','UNKNOWN','SUCCEEDED')`, [business]));
   if (existing && !(existing.state === 'PREPARED' && (existing.expires_at <= ctx.clock() ||
       existing.case_version !== c.version || existing.policy_version !== policy.version ||
-      existing.refund_request_version !== (refund?.version ?? null)))) {
+      existing.refund_request_version !== (refund?.version ?? null) || existing.fiscal_recipe_ref !== fiscalRecipe))) {
     if (canonical(preview) !== canonical(existing.preview)) mismatch('requested_minor');
     return success(previewView(existing), 200, existing.version);
   }
   if (existing) await ctx.tx.query(`UPDATE action_intent SET state=$2,version=version+1,observed_at=$3 WHERE id=$1 AND state='PREPARED'`,
     [existing.id, existing.expires_at <= ctx.clock() ? 'EXPIRED' : 'STALE', ctx.clock()]);
+  const intentId = ref();
   const intent = await first(ctx.tx, `INSERT INTO action_intent (tenant_id,id,case_id,order_id,payment_id,refund_request_id,
     member_id,type,state,case_version,order_version,policy_version,capability_version,refund_request_version,subject_version,
-    eligible_role,business_key,preview,source_intent_id,attempt_ref,created_at,observed_at,expires_at)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'PREPARED',$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$20,$21)
+    eligible_role,business_key,preview_box,source_intent_id,attempt_ref,created_at,observed_at,expires_at,fiscal_recipe_ref)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'PREPARED',$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$20,$21,$22)
     RETURNING *`, [
-    ctx.tenant, ref(), c.id, c.order_id, payment?.id ?? basis.payment?.id ?? null, refund?.id ?? null,
+    ctx.tenant, intentId, c.id, c.order_id, payment?.id ?? basis.payment?.id ?? null, refund?.id ?? null,
     ctx.member, input.type, c.version, c.source_version, policy.version, policy.capabilityVersion, refund?.version ?? null,
-    subject?.version ?? null, eligible, business, preview, source?.id ?? null, ref(), ctx.clock(), plus(ctx.clock(), 900000)
+    subject?.version ?? null, eligible, business, await sealFinancial(ctx.tx, 'preview', ctx.tenant, [intentId], preview),
+    source?.id ?? null, ref(), ctx.clock(), plus(ctx.clock(), 900000), fiscalRecipe
   ]);
   await audit(ctx, 'intent.prepared', { caseId: c.id, intentId: intent.id, refundRequestId: refund?.id });
-  return success(previewView(intent), 201, intent.version);
+  return success(previewView({ ...intent, preview }), 201, intent.version);
 }
 
 export async function intentBasis(ctx, intent, lockedScope, external = []) {
@@ -151,14 +165,17 @@ export async function intentBasis(ctx, intent, lockedScope, external = []) {
   if (c.reasons.includes('MANUAL_REVIEW') && intent.type !== 'SEND_MESSAGE') return false;
   if (c.version !== intent.case_version || c.source_version !== intent.order_version ||
       policy.version !== intent.policy_version || policy.capabilityVersion !== intent.capability_version) return false;
+  if (monetary.has(intent.type) && await fiscalReference(ctx.tx, intent) !== intent.fiscal_recipe_ref) return false;
   if (intent.type === 'REFUND') {
-    const rr = await first(ctx.tx, 'SELECT * FROM refund_request WHERE id=$1 AND active', [intent.refund_request_id]);
+    const rr = await openAmount(ctx.tx, 'refundRequest',
+      await first(ctx.tx, 'SELECT * FROM refund_request WHERE id=$1 AND active', [intent.refund_request_id]));
     if (!rr || rr.version !== intent.refund_request_version || rr.amount_minor !== intent.preview.amount_minor ||
         lockedScope.state !== 'succeeded' || lockedScope.currency !== intent.preview.currency ||
         lockedScope.amount_minor !== c.amount_minor) return false;
     const available = await availableRefund(ctx.tx, intent.payment_id, lockedScope.amount_minor, external);
     const reserve = intent.state === 'APPROVED'
-      ? await first(ctx.tx, "SELECT amount_minor FROM refund_record WHERE intent_id=$1 AND state='RESERVED'", [intent.id])
+      ? await openAmount(ctx.tx, 'refund', await first(ctx.tx,
+        "SELECT * FROM refund_record WHERE intent_id=$1 AND state='RESERVED'", [intent.id]))
       : null;
     return !available.unknown && !available.overdrawn &&
       (intent.state !== 'APPROVED' || reserve?.amount_minor === rr.amount_minor) &&
@@ -180,8 +197,8 @@ export async function intentBasis(ctx, intent, lockedScope, external = []) {
 }
 
 export async function lockIntentScope(tx, intent) {
-  const refund = intent.type === 'REFUND';
-  return lockScope(tx, refund ? 'payment' : 'order', refund ? intent.payment_id : intent.order_id);
+  const order = await lockScope(tx, 'order', intent.order_id);
+  return intent.type === 'REFUND' ? lockScope(tx, 'payment', intent.payment_id) : order;
 }
 
 export async function approve(ctx) {
@@ -202,9 +219,13 @@ export async function approve(ctx) {
     approval_version: version, intent_id: intent.id, projection_digest: archiveProjection(intent) };
   await ctx.tx.query('INSERT INTO approval VALUES ($1,$2,$3,$4,$5,$6)',
     [ctx.tenant, intent.id, version, ctx.member, event.seq, event]);
-  if (intent.type === 'REFUND') await ctx.tx.query(`INSERT INTO refund_record
-    (tenant_id,id,payment_id,intent_id,business_key,amount_minor,currency,state) VALUES ($1,$2,$3,$4,$5,$6,$7,'RESERVED')`,
-    [ctx.tenant, ref(), intent.payment_id, intent.id, intent.business_key, intent.preview.amount_minor, intent.preview.currency]);
+  if (intent.type === 'REFUND') {
+    const refundId = ref();
+    const amountBox = await sealAmount(ctx.tx, 'refund', ctx.tenant, refundId, intent.preview.amount_minor, intent.preview.currency);
+    await ctx.tx.query(`INSERT INTO refund_record
+      (tenant_id,id,payment_id,intent_id,business_key,amount_box,currency,state) VALUES ($1,$2,$3,$4,$5,$6,$7,'RESERVED')`,
+      [ctx.tenant, refundId, intent.payment_id, intent.id, intent.business_key, amountBox, intent.preview.currency]);
+  }
   if (monetary.has(intent.type)) {
     await ctx.tx.query(`INSERT INTO orderrescue_archive.jobs (tenant_ref,event_ref,approval_version,seq,event)
       VALUES ($1,$2,$3,$4,$5)`, [ctx.tenant, event.event_ref, version, event.seq, event]);

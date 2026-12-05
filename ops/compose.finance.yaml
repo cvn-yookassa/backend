@@ -1,0 +1,65 @@
+services:
+  finance-bootstrap:
+    image: ${BACKEND_IMAGE:?Set BACKEND_IMAGE}
+    entrypoint: [node, scripts/bootstrap-finance.mjs]
+    command: []
+    user: "0:0"
+    profiles: [finance-init]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      BAO_URL: http://bao:8200
+      BAO_FINANCE_BOOTSTRAP_STATE_FILE: /bootstrap/init.json
+      BAO_FINANCE_TOKEN_DIR: /out
+      BAO_FINANCE_TENANTS: ${BAO_FINANCE_TENANTS:-alpha,beta}
+    volumes:
+      - bao_recovery:/bootstrap:ro
+      - "${RUNTIME_DIR:-.runtime}/tokens/finance:/out"
+    networks: [keys]
+    depends_on:
+      bao-bootstrap: { condition: service_completed_successfully }
+  migrate:
+    environment:
+      BAO_FINANCE_TOKEN_FILE: /run/service/finance
+    volumes:
+      - "${RUNTIME_DIR:-.runtime}/tokens/finance/migrate:/run/service/finance:ro"
+    networks: [database, keys]
+  web-api:
+    environment:
+      BAO_FINANCE_TOKEN_FILE: /run/service/finance
+      OPENCODE_GO_API_KEY: ${OPENCODE_GO_API_KEY:-}
+      OPENCODE_GO_JSON_MODE: ${OPENCODE_GO_JSON_MODE:-json_object}
+      HTTPS_PROXY: http://scan-egress:3128
+    volumes:
+      - "${RUNTIME_DIR:-.runtime}/tokens/finance/web-api:/run/service/finance:ro"
+    networks: [gateway, oidc, database, keys, scan_network]
+  scan-egress:
+    environment:
+      EGRESS_HOSTS: ${SCAN_EGRESS_HOSTS:-opencode.ai}
+  scan-worker:
+    environment:
+      BAO_FINANCE_TOKEN_FILE: /run/service/finance
+      OPENCODE_GO_API_KEY: ${OPENCODE_GO_API_KEY:-}
+      OPENCODE_GO_JSON_MODE: ${OPENCODE_GO_JSON_MODE:-json_object}
+    volumes:
+      - "${RUNTIME_DIR:-.runtime}/tokens/finance/scan-worker:/run/service/finance:ro"
+  payment-worker:
+    environment:
+      BAO_FINANCE_TOKEN_FILE: /run/service/finance
+      APP_FISCAL_TRANSPORT_KEY_FILE: /run/secrets/fiscal_transport
+      FISCAL_INTERNAL_URL: http://protected-data:3002/internal/fiscal/resolve
+      NO_PROXY: "bao,postgres,protected-data,.localhost,localhost,127.0.0.1"
+    secrets: [fiscal_transport]
+    volumes:
+      - "${RUNTIME_DIR:-.runtime}/tokens/finance/payment-worker:/run/service/finance:ro"
+  protected-data:
+    environment:
+      BAO_FINANCE_TOKEN_FILE: /run/service/finance
+      APP_FISCAL_TRANSPORT_KEY_FILE: /run/secrets/fiscal_transport
+    secrets: [fiscal_transport]
+    volumes:
+      - "${RUNTIME_DIR:-.runtime}/tokens/finance/protected-data:/run/service/finance:ro"
+secrets:
+  fiscal_transport:
+    file: "${RUNTIME_DIR:-.runtime}/secrets/fiscal_transport"

@@ -1,6 +1,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import pg from 'pg';
+import { assignFinanceKeys, backfillFinancial, decodeField, openAmount, sealFinancial } from './finance.ts';
 
 export const ref = () => randomUUID();
 export const token = () => randomBytes(32).toString('base64url');
@@ -41,6 +42,7 @@ export async function openPool() {
 
 export async function transaction(pool, tenant, work) {
   const client = await pool.connect();
+  const clearFinance = assignFinanceKeys(pool, client);
   let failedRollback: Error | undefined;
   try {
     await client.query('BEGIN');
@@ -51,24 +53,29 @@ export async function transaction(pool, tenant, work) {
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch (rollback) { failedRollback = rollback as Error; }
     throw error;
-  } finally { client.release(failedRollback); }
+  } finally {
+    clearFinance();
+    client.release(failedRollback);
+  }
 }
 
 export function setTenant(tx, tenant) {
   return tx.query("SELECT set_config('app.tenant_id',$1,true),set_config('orderrescue.tenant_ref',$1,true)", [tenant]);
 }
 
-export async function migrate(pool) {
+export async function migrate(pool, through = Infinity) {
   const location = new URL('../db/migrations/', import.meta.url);
   await transaction(pool, null, async tx => {
     await tx.query("SELECT pg_advisory_xact_lock(hashtext('orderrescue_app.migrations'))");
     await tx.query('CREATE TABLE IF NOT EXISTS migration (name text PRIMARY KEY, digest text NOT NULL)');
     for (const name of (await readdir(location)).filter(name => /^\d+_.+\.sql$/.test(name)).sort()) {
+      if (Number.parseInt(name, 10) > through) break;
       const sql = await readFile(new URL(name, location), 'utf8');
       const hash = digest(sql);
       const old = await first(tx, 'SELECT digest FROM migration WHERE name=$1', [name]);
       if (old?.digest === hash) continue;
       if (old) throw new Error('MIGRATION_CHECKSUM_MISMATCH');
+      if (name === '005_finance_required.sql') await backfillFinancial(tx, setTenant);
       await tx.query(sql);
       await tx.query('INSERT INTO migration VALUES ($1,$2)', [name, hash]);
     }
@@ -97,15 +104,18 @@ export function match(request, version) {
 }
 
 export async function getConfig(tx, key, readDefault = null) {
-  const row = await first(tx, 'SELECT version,value FROM config WHERE key=$1', [key]);
-  return row ?? { version: 0, value: readDefault };
+  const row = await first(tx, 'SELECT * FROM config WHERE key=$1', [key]);
+  return (key === 'profile' ? await decodeField(tx, 'profile', row) : row) ?? { version: 0, value: readDefault };
 }
 
 export async function putConfig(ctx, key, value, version) {
+  const box = key === 'profile' ? await sealFinancial(ctx.tx, 'profile', ctx.tenant, [key], value) : null;
+  const visible = box ? 'null' : JSON.stringify(value);
   const updated = version === 0
-    ? await ctx.tx.query('INSERT INTO config VALUES ($1,$2,1,$3) ON CONFLICT DO NOTHING', [ctx.tenant, key, JSON.stringify(value)])
-    : await ctx.tx.query('UPDATE config SET version=version+1,value=$1 WHERE key=$2 AND version=$3',
-      [JSON.stringify(value), key, version]);
+    ? await ctx.tx.query('INSERT INTO config (tenant_id,key,version,value,value_box) VALUES ($1,$2,1,$3,$4) ON CONFLICT DO NOTHING',
+      [ctx.tenant, key, visible, box])
+    : await ctx.tx.query('UPDATE config SET version=version+1,value=$1,value_box=$2 WHERE key=$3 AND version=$4',
+      [visible, box, key, version]);
   if (updated.rowCount !== 1) fail(412, 'VERSION_CHANGED');
   return version + 1;
 }
@@ -130,6 +140,7 @@ export async function enqueue(ctx, kind, id, version, candidateBox = null) {
 }
 
 export async function lockScope(tx, table, id) {
-  if (table === 'payment') return object(await first(tx, 'SELECT * FROM payment_attempt WHERE id=$1 FOR UPDATE', [id]));
-  return object(await first(tx, 'SELECT * FROM order_snapshot WHERE id=$1 FOR UPDATE', [id]));
+  if (table === 'payment') return openAmount(tx, 'payment',
+    object(await first(tx, 'SELECT * FROM payment_attempt WHERE id=$1 FOR UPDATE', [id])));
+  return openAmount(tx, 'order', object(await first(tx, 'SELECT * FROM order_snapshot WHERE id=$1 FOR UPDATE', [id])));
 }

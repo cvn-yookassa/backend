@@ -5,6 +5,7 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 COPY apps apps
 COPY db db
 COPY packages packages
+COPY scripts/bootstrap-finance.mjs scripts/bootstrap-finance.mjs
 EXPOSE 3000
 ENTRYPOINT ["node","apps/main.ts"]
 CMD ["web-api"]

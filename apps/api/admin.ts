@@ -105,7 +105,7 @@ export async function providers(ctx) {
       const revision = head.version + 1;
       const previous = head.version ? await getRevision(provider_id, head.version) : null;
       const credential = b.credential
-        ? await ctx.integrations.storeCredential(ctx.tenant, provider_id, revision, b.credential)
+        ? await ctx.integrations.storeCredential(ctx.tenant, provider_id, revision, b.credential, endpoint)
         : previous?.endpoint_ref === b.endpoint_ref ? previous.credential_ref : null;
       if (!credential) fail(422, 'INVALID_FIELD', 'credential');
       const record = { provider_id, revision, status: 'UNCHECKED', model_id: b.model_id,

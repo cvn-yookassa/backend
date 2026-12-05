@@ -1,0 +1,10 @@
+ALTER TABLE order_snapshot ADD COLUMN amount_box bytea;
+ALTER TABLE payment_attempt ADD COLUMN amount_box bytea;
+ALTER TABLE refund_request ADD COLUMN amount_box bytea;
+ALTER TABLE refund_record ADD COLUMN amount_box bytea;
+ALTER TABLE action_intent ADD COLUMN preview_box bytea;
+ALTER TABLE case_record ADD COLUMN facts_box bytea;
+ALTER TABLE scan_run ADD COLUMN settings_box bytea;
+ALTER TABLE run_case ADD COLUMN snapshot_box bytea;
+ALTER TABLE request_dedup ADD COLUMN response_box bytea;
+ALTER TABLE config ADD COLUMN value_box bytea;

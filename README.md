@@ -25,6 +25,7 @@ docker build --target application -t orderrescue-backend:local .
 | `scan-worker` | `or_scan` | Строит снимки разборов, проверяет источники и сохраняет прогресс |
 | `payment-worker` | `or_payment` | Проверяет согласование, резерв и подпись архива, исполняет и сверяет исход |
 | `protected-data` | `or_protected` | Разрешает контакт и ссылку для согласованной доставки |
+| `import-fiscal` | `or_protected` | Проверяет и шифрует версионированный набор данных для чека |
 
 При запуске вне образа используется `node apps/main.ts <команда>`. Соединение задаётся через `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD_FILE` или `DATABASE_URL`. Миграции используют подготовленные в `deploy` роли и схему `orderrescue_app`. Транзакции магазина устанавливают RLS-контекст до запросов. Воркерам нужен `PAYMENT_MODE=test`.
 
@@ -56,6 +57,10 @@ docker build --target stand --build-context deploy=../deploy -t orderrescue-back
 
 Назначьте образ в `BACKEND_IMAGE` для `deploy/compose.apps.yaml`. Используйте [override приватного шлюза](ops/compose.gateway.yaml), задав `BACKEND_STAND_DIR` абсолютным путём к каталогу `backend/ops`. Override сохраняет mTLS и порядок правил Caddy, необходимый для обмена демо-билетом.
 
+Подключите [Compose override для OpenBao и фискального канала](ops/compose.finance.yaml). До запуска BFF и воркеров запустите `bao-bootstrap`, создайте в runtime каталог `tokens/finance`, затем выполните `docker compose … --profile finance-init run --rm --no-deps finance-bootstrap`. Для test-стенда он создаёт отдельные Transit KEK `finance-alpha` и `finance-beta` и отдельный токен для каждого процесса. На существующей площадке создайте KEK и политики через оператора OpenBao и передайте каждому сервису его `BAO_FINANCE_TOKEN_FILE`. Токен мигратора нужен для чтения и шифрования старых данных. При смене кластера OpenBao старые токены следует заменить токенами нового кластера.
+
+Финансовые суммы, предпросмотры, снимки фактов, лимиты ролей и ответы для повторных запросов сохраняются в `bytea` как конверты AES-256-GCM. Контекст привязывает их к магазину, полю и строке. OpenBao оборачивает случайный DEK каждого конверта. Миграции 004–005 переводят существующие строки в одной транзакции и удаляют открытые колонки. Согласуйте окно обслуживания для перепаковки затронутых таблиц и обновите политику хранения старых WAL, снимков и резервных копий, если в них есть данные предыдущего формата.
+
 После запуска и сидирования стенда `node scripts/smoke-stand.mjs` проверяет обычный вход, демовход, смену магазина и путь согласования B31. Проверка рассчитана на изолированный Compose-проект с синтетическими заказами и без платёжных привязок. Для неё требуются сиды `dual-manager`, `beta-owner` и `demo-employee`. По умолчанию используются `https://localhost:18443` и `.runtime/stand`. Их можно изменить через `STAND_ORIGIN` и `RUNTIME_DIR`. Независимая проверка WORM выполняется сервисом `archive-verify` из `deploy`. [Результаты Compose-прогона](docs/stand-acceptance.json).
 
 Стенд использует проверенные привязки и версии ключей из `APPLICATION_BINDINGS_FILE`. Рабочим сервисам предоставляются только их собственные секреты.
@@ -72,6 +77,54 @@ docker build --target stand --build-context deploy=../deploy -t orderrescue-back
 order_ref,amount_minor,store_state,payment_state,reservation,refund_minor,created_at,version,provider_payment_ref,refund_request_ref,refund_request_version
 ```
 
-Связь оплаты задаётся явным `provider_payment_ref`. Версии дают повторяемый импорт. Файловый источник только читается. Для условной записи в магазин, подтверждения полноты предыдущих попыток перед созданием новой оплаты и проверки ручного кандидата можно подключить серверный модуль через `ORDER_SOURCE_MODULE`. Он экспортирует нужные методы из `check`, `readOrders`, `freshOrder`, `proveCreation`, `fixOrder`, `readFixedOrder`, `invoiceInput`, `fiscal` и `verifyCandidate`. При обязательной фискализации рецепт чека передаётся исполнителю через `fiscal`.
+Связь оплаты задаётся явным `provider_payment_ref`. Версии дают повторяемый импорт. Файловый источник только читается. Для условной записи в магазин, подтверждения полноты предыдущих попыток перед созданием новой оплаты и проверки ручного кандидата можно подключить серверный модуль через `ORDER_SOURCE_MODULE`. Он экспортирует нужные методы из `check`, `readOrders`, `freshOrder`, `proveCreation`, `fixOrder`, `readFixedOrder`, `invoiceInput` и `verifyCandidate`.
 
-Для сквозного прогона с ЮKassa, моделью, складом и доставкой нужны проверенные привязки и доступ к внешним тестовым источникам. Отдельной проверки требуют сквозная поставка фискальных данных и рендер плана внешней модели.
+### Фискализация
+
+Платёжному воркеру и защищённому сервису нужен одинаковый 256-битный транспортный ключ в hex. В локальном Compose положите его в `RUNTIME_DIR/secrets/fiscal_transport`. Для обязательной фискализации укажите `requires_fiscal: true` в конкретной платёжной привязке и в списке `fiscalRequired` для BFF. Последний содержит `tenant_ref`, `connection_ref` и `requires_fiscal`.
+
+Передайте `FISCAL_INPUT_FILE` доверенному импорту через `node apps/main.ts import-fiscal` с ролью `or_protected` и токеном `BAO_WRAP_TOKEN_FILE`. Вход — массив, пример строки для возврата B31:
+
+```json
+{
+  "tenant_ref": "beta",
+  "order_ref": "B31",
+  "order_version": 1,
+  "type": "REFUND",
+  "refund_request_ref": "rr_b31_1",
+  "refund_request_version": 1,
+  "version": 1,
+  "mode": "with_receipt",
+  "receipt": {
+    "customer": { "email": "buyer@example.test" },
+    "items": [
+      {
+        "line_ref": "item_b31",
+        "description": "Тестовая позиция",
+        "quantity": "1",
+        "unit_amount": { "amount_minor": 90000, "currency": "RUB" },
+        "vat_code": 1,
+        "measure": "piece",
+        "payment_subject": "commodity",
+        "payment_mode": "full_payment"
+      }
+    ],
+    "internet": true,
+    "tax_system_code": 1
+  }
+}
+```
+
+Для создания оплаты или счёта укажите `ISSUE_PAYMENT` или `ISSUE_INVOICE` и опустите поля возврата. У счёта количество в корзине целое. Для полного возврата в режиме автоматического чека задайте `automatic_full_refund` и не передавайте `receipt`. Backend проверяет полную сумму исходного платежа и историю прежних возвратов. Новая версия рецепта требует заново подтвердить подготовленный запрос. Контакт и строки чека раскрываются только защищённым сервисом по действующему согласованию и аренде задачи. Статус чека перечитывается отдельно от статуса выплаты. [Тестирование чеков ЮKassa](https://yookassa.ru/developers/payment-acceptance/testing-and-going-live/testing)
+
+### OpenCode Go
+
+В локальном `.env` задайте `OPENCODE_GO_API_KEY`. Для пробы можно выбрать модель через `OPENCODE_GO_MODEL`. Тест выполняет синтетический вызов инструмента и проверяет структурированный ответ:
+
+```sh
+npm run probe:opencode-go
+```
+
+В кабинете зарегистрируйте endpoint `https://opencode.ai/inference/go/openai/v1`, укажите ID модели для Chat Completions (например, `glm-5.3-flash`) и передайте ссылку `env:OPENCODE_GO_API_KEY` в поле учётных данных. Проверьте и активируйте ревизию. При запуске Compose из `deploy` передайте путь к backend `.env` через `--env-file`. Если явно задан `SCAN_EGRESS_HOSTS`, включите в него `opencode.ai`. [Документация Go](https://opencode.ai/docs/console/go/)
+
+Для сквозного прогона с ЮKassa, внешним складом и доставкой нужны активные тестовые привязки и проверенные возможности. Начните со сверки двух контуров командой `npm run probe -- .runtime/live.local.json` в `deploy`. Денежное действие проходит через согласование, проверенный архив и платёжного воркера. Сначала фиксируется статус операции, затем независимым чтением подтверждается чек.
