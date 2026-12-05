@@ -109,6 +109,31 @@
       ]
     },
     {
+      "check": "YooKassa MCP tool catalogue and single-shop test payment",
+      "profile": "external-public-mcp",
+      "status": "blocked",
+      "reason": "CREDENTIAL_NOT_CONFIGURED",
+      "trace_id": "47f590bb-a620-4e4a-a2a3-1c11f88b12b0",
+      "validation": [
+        {
+          "kind": "unauthenticated_endpoint_probe",
+          "status": "passed",
+          "http_status": 401,
+          "checked_at": "2026-12-05T18:18:23.311Z"
+        },
+        {
+          "kind": "authenticated_tool_catalogue",
+          "status": "blocked",
+          "invoked": false
+        },
+        {
+          "kind": "test_payment",
+          "status": "blocked",
+          "invoked": false
+        }
+      ]
+    },
+    {
       "check": "External warehouse and delivery",
       "profile": "external",
       "status": "blocked",
