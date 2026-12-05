@@ -12,7 +12,8 @@
     "seed": "node apps/main.ts seed",
     "test": "node --test tests/domain/*.test.ts",
     "test:postgres": "node scripts/test-postgres.mjs",
-    "probe:opencode-go": "node --env-file-if-exists=.env scripts/probe-opencode-go.ts"
+    "probe:opencode-go": "node --env-file-if-exists=.env scripts/probe-opencode-go.ts",
+    "test:transports": "node --test tests/integration/transport.test.ts"
   },
   "dependencies": {
     "ajv": "8.20.0",

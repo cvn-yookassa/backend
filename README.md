@@ -15,6 +15,8 @@ docker build --target application -t orderrescue-backend:local .
 
 `test:postgres` поднимает временный PostgreSQL 17.9 на случайном локальном порту, создаёт роли и архивную схему из `deploy/infra/postgres/database.sql` и удаляет контейнер после проверки. Путь к SQL можно задать в `ORDERRESCUE_INFRA_SQL`. Тесты запускают BFF и воркеры, подписывают ответы OIDC и архивные квитанции тестовыми ключами и фиксируют часы из контракта. `ORDERRESCUE_ACCEPTANCE_REPORT` задаёт путь для записи обезличенного протокола. [Результаты автономного прогона](docs/acceptance.json).
 
+После сборки адаптеров в соседнем `deploy` (`npm ci` и `npm run build`) команда `npm run test:transports` проверяет сериализацию фискальных данных в MCP и оба ответа OpenCode Go через реальные библиотеки транспорта с тестовыми HTTP-ответами. При необходимости задайте другой каталог адаптеров в `ORDERRESCUE_ADAPTERS_ROOT`. [Результаты проверки шифрования и фискализации](docs/finance-acceptance.json).
+
 ## Процессы
 
 | Команда образа | Роль PostgreSQL | Назначение |

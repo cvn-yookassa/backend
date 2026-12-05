@@ -9,8 +9,9 @@ const resource = '/internal/fiscal/resolve';
 
 export function fiscalClient(box, endpoint = 'http://protected-data:3002' + resource, fetcher = fetch) {
   const url = new URL(endpoint);
+  const local = url.protocol === 'http:' && (url.origin === 'http://protected-data:3002' || url.hostname === '127.0.0.1');
   if (url.pathname !== resource || url.search || url.hash || url.username || url.password ||
-      (url.protocol !== 'https:' && url.origin !== 'http://protected-data:3002' && url.hostname !== '127.0.0.1')) {
+      (url.protocol !== 'https:' && !local)) {
     throw new Error('FISCAL_ENDPOINT_INVALID');
   }
   return async (ctx, intent, job) => {

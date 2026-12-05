@@ -5,8 +5,8 @@ import { createOpenCodeGoGateway, openCodeGoBase, openCodeGoCredential } from '.
 import { secret } from '../apps/shared.ts';
 
 const trace = randomUUID();
-const jwt = await secret('OPENCODE_GO_API_KEY');
-if (!jwt) {
+const apiKey = await secret('OPENCODE_GO_API_KEY');
+if (!apiKey) {
   console.log(JSON.stringify({ provider: 'OpenCode Go', trace_id: trace, status: 'BLOCKED', reason: 'CREDENTIAL_NOT_CONFIGURED' }));
   process.exitCode = 2;
 } else {
@@ -24,7 +24,7 @@ if (!jwt) {
       lookup: async (s, rev) => s.tenant_ref === target.tenant_ref && rev === revision
         ? { target, base_url: openCodeGoBase, model_id: model, credential: { source: openCodeGoCredential } } : undefined,
       toolSchemas: {}, planSchemas: {}, sourceCodes: new Set(), intentCodes: new Set(), facts: {}
-    }, { credential: () => jwt, jsonMode: process.env.OPENCODE_GO_JSON_MODE ?? 'json_object' });
+    }, { credential: () => apiKey, jsonMode: process.env.OPENCODE_GO_JSON_MODE ?? 'json_object' });
     const check = await gateway.check(scope, revision);
     const result = check.ok ? check.data : { status: 'FAILED', reason_code: check.code };
     console.log(JSON.stringify({ provider: 'OpenCode Go', trace_id: trace, status: result.status, reason: result.reason_code }));

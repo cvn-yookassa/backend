@@ -38,6 +38,16 @@ try {
     env: { ...process.env, ORDERRESCUE_TEST_DATABASES: JSON.stringify(credentials) }, stdio: 'inherit'
   });
   process.exitCode = checks.status ?? 1;
+  if (process.exitCode === 0) {
+    const snapshot = docker(['exec',name,'pg_dump','-U','postgres','-d','orderrescue','--data-only','--schema=orderrescue_app']);
+    if (snapshot.status !== 0 || !snapshot.stdout.includes('COPY orderrescue_app.fiscal_recipe')) {
+      throw new Error('LOGICAL_DUMP_CHECK_FAILED');
+    }
+    if (/\t123456789\t|fiscal-marker@example\.test|"amount_minor"|"manager_limit_minor"/.test(snapshot.stdout)) {
+      throw new Error('CLEAR_FINANCIAL_DATA_IN_DUMP');
+    }
+    console.log(JSON.stringify({ code: 'LOGICAL_DUMP_FINANCIAL_FIELDS_ENCRYPTED' }));
+  }
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

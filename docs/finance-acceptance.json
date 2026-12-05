@@ -1,0 +1,64 @@
+{
+  "contract": "1.4.1",
+  "backend_commit": "2edb586",
+  "compose_image_id": "sha256:227ef9277fb00ee36951d896022e4652268b4f028d591b72aa9a8fcc813b61e6",
+  "checks": [
+    {
+      "check": "Legacy migration, context binding, and PostgreSQL logical dump",
+      "profile": "autonomous-postgres",
+      "status": "passed",
+      "result_code": "LOGICAL_DUMP_FINANCIAL_FIELDS_ENCRYPTED"
+    },
+    {
+      "check": "Encrypted B31 seed and fiscal recipe, Keycloak and protected-data request via payment worker role",
+      "profile": "local-compose-openbao",
+      "status": "passed",
+      "result_code": "FISCAL_RPC_VERIFIED",
+      "trace_id": "dd7115d1-abe1-45cf-ac02-d353f322b91a"
+    },
+    {
+      "check": "WORM receipt for the fiscal B31 approval",
+      "profile": "local-compose-openbao",
+      "status": "passed",
+      "result_code": "ARCHIVE_CHAIN_VERIFIED",
+      "events": 1
+    },
+    {
+      "check": "Fiscal payment, invoice and refund serialization and independent refund receipt",
+      "profile": "actual-adapter-synthetic-mcp",
+      "status": "passed"
+    },
+    {
+      "check": "OpenCode Go tool and structured reply validation",
+      "profile": "actual-adapter-synthetic-http",
+      "status": "passed"
+    },
+    {
+      "check": "OpenCode Go public model catalog",
+      "profile": "external-public-read",
+      "status": "passed",
+      "http_status": 200,
+      "model": "glm-5.3-flash"
+    },
+    {
+      "check": "OpenCode Go authenticated model calls",
+      "profile": "external",
+      "status": "blocked",
+      "reason": "CREDENTIAL_NOT_CONFIGURED",
+      "trace_id": "1eddfc80-e5d6-4f93-9ec1-868e0629d99c"
+    },
+    {
+      "check": "Two test YooKassa bindings, external write and fiscal receipt confirmation",
+      "profile": "external",
+      "status": "blocked",
+      "reason": "CREDENTIAL_NOT_CONFIGURED",
+      "trace_id": "e209ac1a-ddf1-49a9-b765-df26a917790b"
+    },
+    {
+      "check": "External warehouse and delivery",
+      "profile": "external",
+      "status": "blocked",
+      "reason": "BINDINGS_NOT_CONFIGURED"
+    }
+  ]
+}
