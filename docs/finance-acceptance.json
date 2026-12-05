@@ -158,12 +158,58 @@
       ]
     },
     {
-      "check": "Deploy payment adapter against the YooKassa hackathon tool schemas",
+      "check": "B31 payment, partial refund and refund receipt through the YooKassa adapter",
       "profile": "external-yookassa-hackathon-adapter",
-      "status": "failed",
-      "reason": "JSON_SCHEMA_2020_12_UNSUPPORTED",
-      "tool": "get_payments",
-      "detail": "The tool catalogue was readable. The adapter's schema validator rejected the provider's JSON Schema 2020-12 dialect. The successful payment and receipt checks used direct MCP tool calls."
+      "status": "passed",
+      "result_code": "B31_TEST_REFUND_AND_RECEIPT_SUCCEEDED",
+      "adapter_commit": "28435ff3321643aee925251cbcdc0ea072fa9bdd",
+      "checked_at": "2026-12-05T18:32:31.989Z",
+      "trace_id": "6f27a730-5f91-49dc-bd4d-b4703b38e61e",
+      "tenant": "beta",
+      "scenario": "B31",
+      "mode": "test",
+      "currency": "RUB",
+      "validation": [
+        {
+          "kind": "live_schema_and_shop_binding",
+          "status": "passed",
+          "schema_dialect": "2020-12",
+          "schema_hash": "2394d7e3b7814f7fc88af5aaff5b6e2f7e3a218c909b8f9c31bb3d766a2e5d14",
+          "read_tools": ["get_payment", "get_payments"],
+          "known_sandbox_payment_matched": true
+        },
+        {
+          "kind": "test_payment",
+          "status": "passed",
+          "amount_minor": 690000,
+          "create_tool": "create_payment",
+          "create_status": "pending",
+          "confirmation": "yoomoney_test_wallet",
+          "read_tool": "get_payment",
+          "read_status": "succeeded",
+          "receipt_status": "succeeded"
+        },
+        {
+          "kind": "partial_refund",
+          "status": "passed",
+          "amount_minor": 90000,
+          "remaining_minor": 600000,
+          "create_tool": "create_refund",
+          "read_tools": ["get_refund", "get_refunds"],
+          "read_status": "succeeded",
+          "same_payment": true,
+          "listed_for_payment": true
+        },
+        {
+          "kind": "refund_receipt",
+          "status": "passed",
+          "read_tool": "get_receipts",
+          "query_scope": "refund_id",
+          "receipt_type": "refund",
+          "read_status": "succeeded",
+          "count": 1
+        }
+      ]
     },
     {
       "check": "External warehouse and delivery",
