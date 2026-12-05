@@ -54,7 +54,11 @@ docker build --target application -t orderrescue-backend:local .
 docker build --target stand --build-context deploy=../deploy -t orderrescue-backend:stand .
 ```
 
-Назначьте образ в `BACKEND_IMAGE` для `deploy/compose.apps.yaml`. Стенд использует проверенные привязки и версии ключей из `APPLICATION_BINDINGS_FILE`. Рабочим сервисам предоставляются только их собственные секреты.
+Назначьте образ в `BACKEND_IMAGE` для `deploy/compose.apps.yaml`. Используйте [override приватного шлюза](ops/compose.gateway.yaml), задав `BACKEND_STAND_DIR` абсолютным путём к каталогу `backend/ops`. Override сохраняет mTLS и порядок правил Caddy, необходимый для обмена демо-билетом.
+
+После запуска и сидирования стенда `node scripts/smoke-stand.mjs` проверяет обычный вход, демовход, смену магазина и путь согласования B31. Проверка рассчитана на изолированный Compose-проект с синтетическими заказами и без платёжных привязок. Для неё требуются сиды `dual-manager`, `beta-owner` и `demo-employee`. По умолчанию используются `https://localhost:18443` и `.runtime/stand`. Их можно изменить через `STAND_ORIGIN` и `RUNTIME_DIR`. Независимая проверка WORM выполняется сервисом `archive-verify` из `deploy`. [Результаты Compose-прогона](docs/stand-acceptance.json).
+
+Стенд использует проверенные привязки и версии ключей из `APPLICATION_BINDINGS_FILE`. Рабочим сервисам предоставляются только их собственные секреты.
 
 - `scan-worker` поддерживает приватный `PAYMENT_READER_URL` с `PAYMENT_READER_AUTH_FILE`. Он читает платежи и чеки по сохранённой привязке заказа к провайдеру.
 - `payment-worker` использует `ARCHIVE_PUBLIC_KEY_FILE`, `ARCHIVE_SIGNER_ID`, `BAO_TOKEN_FILE` и разрешённые origins из `PAYMENT_ALLOWED_ORIGINS`. В `payment` и `paymentRead` файла привязок передаются записи `PaymentBinding` адаптера, массив `confirmationOrigins` и доказательство возможности записи `proof`. В `secrets` перечисляются `SecretTarget` с номером версии KV в поле `version`.
@@ -70,4 +74,4 @@ order_ref,amount_minor,store_state,payment_state,reservation,refund_minor,create
 
 Связь оплаты задаётся явным `provider_payment_ref`. Версии дают повторяемый импорт. Файловый источник только читается. Для условной записи в магазин, подтверждения полноты предыдущих попыток перед созданием новой оплаты и проверки ручного кандидата можно подключить серверный модуль через `ORDER_SOURCE_MODULE`. Он экспортирует нужные методы из `check`, `readOrders`, `freshOrder`, `proveCreation`, `fixOrder`, `readFixedOrder`, `invoiceInput`, `fiscal` и `verifyCandidate`. При обязательной фискализации рецепт чека передаётся исполнителю через `fiscal`.
 
-Общий прогон с живыми тестовыми привязками ЮKassa, Keycloak SPI, WORM-архивом и внешними провайдерами требует файлов привязок и секретов стенда. Протокол выше относится к изолированному стенду с двойниками. Дальнейшие пункты приёмки включают сквозную поставку фискальных данных и проверку живого рендера плана модели.
+Для сквозного прогона с ЮKassa, моделью, складом и доставкой нужны проверенные привязки и доступ к внешним тестовым источникам. Отдельной проверки требуют сквозная поставка фискальных данных и рендер плана внешней модели.

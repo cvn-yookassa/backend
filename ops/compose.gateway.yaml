@@ -1,0 +1,4 @@
+services:
+  grant-gateway:
+    volumes:
+      - "${BACKEND_STAND_DIR:?Set BACKEND_STAND_DIR to the backend ops directory}/grant-gateway.Caddyfile:/etc/caddy/Caddyfile:ro"

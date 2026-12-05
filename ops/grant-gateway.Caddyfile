@@ -1,0 +1,22 @@
+{
+    auto_https disable_redirects
+    log default {
+        output discard
+    }
+}
+https://grant-gateway:9443 {
+    tls /run/tls/fixture.crt /run/tls/fixture.key {
+        client_auth {
+            mode require_and_verify
+            trust_pool file /run/tls/ca.crt
+        }
+    }
+    route {
+        @grants {
+            method POST
+            path /internal/demo-grants/read /internal/demo-grants/consume
+        }
+        reverse_proxy @grants web-api:3000
+        respond 404
+    }
+}

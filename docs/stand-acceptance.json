@@ -1,0 +1,41 @@
+{
+  "contract": "1.4.1",
+  "backend_commit": "a71f2fb",
+  "backend_image_id": "sha256:f283da2fe8b7b8fc42214893d5831c192b3c83b69756565b8dec440f1465f201",
+  "profile": "local-compose",
+  "gateway_override": "ops/compose.gateway.yaml",
+  "checks": [
+    {
+      "scenario": "UC-00",
+      "check": "Keycloak demo SPI over mTLS and replay rejection",
+      "status": "passed",
+      "trace_id": "d93d7470-c585-4bb0-a7e0-e9b3cc6f7674"
+    },
+    {
+      "scenario": "UC-00",
+      "check": "Keycloak ordinary login and logout",
+      "status": "passed",
+      "trace_id": "888e437f-c068-46e4-bdd4-7ccb80bf8128"
+    },
+    {
+      "scenario": "UC-01",
+      "check": "Switch Alpha to Beta and advance session epoch",
+      "status": "passed"
+    },
+    {
+      "scenario": "UC-06",
+      "check": "Manager hands off B31 and owner confirms; archive receipt persisted",
+      "status": "passed",
+      "trace_id": "acbe27a4-5c1c-4c55-acf4-eb2d82405bc4",
+      "intent_state": "APPROVED"
+    },
+    {
+      "scenario": "UC-16",
+      "check": "Archive verification confirmed the signed and locked object",
+      "status": "passed",
+      "result_code": "ARCHIVE_CHAIN_VERIFIED",
+      "events": 1
+    }
+  ],
+  "live_provider_acceptance": "pending"
+}
