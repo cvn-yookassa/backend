@@ -12,14 +12,14 @@ const contract = name => readFileSync(new URL('../../packages/contracts/' + name
 
 test('shared OpenAPI, fixtures and adapter ports keep their published bytes', () => {
   for (const [file, digest] of Object.entries({
-    'openapi.json': '177fa3f583d0b0ff1dcc2e83f9bf66f17c65666253d0c5c9c96ff7c97966460a',
+    'openapi.json': 'af33758e7a353a7a8a8b4925d6a72dc1e840a8039998e0451373e080af44a440',
     'fixtures.json': '9b83d412537e8f5e1976a728d7f736c042e64dc5eb5d07c283fa687f35f9b96a',
     'ports.ts': 'c3a26c37c41ac98562ee449b1041a05f7f41bac06e4f48ed6c3cce9faede676d'
   })) {
     assert.equal(createHash('sha256').update(contract(file)).digest('hex'), digest);
   }
-  assert.equal(operations.length, 45);
-  assert.equal(new Set(operations.map(route => route.id)).size, 45);
+  assert.equal(operations.length, 46);
+  assert.equal(new Set(operations.map(route => route.id)).size, 46);
 });
 
 test('public router uses the request and response schemas', () => {

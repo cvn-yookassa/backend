@@ -1,7 +1,7 @@
 import { audit, enqueue, fail, first, getConfig, iso, object, plus, putConfig, ref } from '../shared.ts';
 import { success } from './contract.ts';
 import { defaultGraph } from '../graph.ts';
-import { sealFinancial } from '../finance.ts';
+import { decodeField, sealFinancial } from '../finance.ts';
 
 export const emptyComparison = { source: 'unavailable', pair_count: 0, protocol: 'diagnosis_v1',
   manual: null, assisted: null, delta_seconds: null, reduction_pct: null };
@@ -61,7 +61,7 @@ export async function startRun(ctx) {
   const at = ctx.clock();
   const id = ref();
   const { seq } = await audit(ctx, 'run.started');
-  const settings = { period: periodBounds(input.period ?? command.period_rule, at, profile.value?.settings.timezone ?? ctx.timezone),
+  const settings = { request_text: input.request_text?.trim() || null, period: periodBounds(input.period ?? command.period_rule, at, profile.value?.settings.timezone ?? ctx.timezone),
     filters: input.filters ?? command?.filters ?? {}, profile, flow: flow.value?.published?.definition ?? defaultGraph,
     flow_revision: flow.value?.published?.revision ?? 0, skill_revision: skill.value?.active_revision ?? null,
     provider: selected ?? null, before_seq: seq };
@@ -149,6 +149,17 @@ export async function publicViews(ctx) {
         delta_seconds: delta, reduction_pct: Math.round(delta * 100 / m.active_seconds) };
       await ctx.tx.query('UPDATE scan_run SET response=$2 WHERE id=$1', [run.id, { ...run.response, comparison }]);
       return success(pair, 201);
+    }
+    case 'get_v1_runs': {
+      const { rows } = await ctx.tx.query(`SELECT tenant_id,id,started_at,settings_box FROM scan_run
+        WHERE tenant_id=$1 AND member_id=$2 ORDER BY started_at DESC,id DESC LIMIT 30`, [ctx.tenant, ctx.member]);
+      const formatter = new Intl.DateTimeFormat('ru', { hour: '2-digit', minute: '2-digit', timeZone: ctx.timezone });
+      const history = [];
+      for (const row of rows) {
+        const { settings } = await decodeField(ctx.tx, 'runSettings', row);
+        history.push({ id: row.id, name: settings.request_text || 'Разбор заказов', time: formatter.format(row.started_at) });
+      }
+      return success(history);
     }
     case 'get_v1_evidence_policy': {
       const config = await getConfig(ctx.tx, 'evidence-policy', { depth: 10 });

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:http';
 import { canonical, fail, first, plus, ref, transaction } from '../shared.ts';
 import { makeAuth } from './auth.ts';
@@ -73,8 +74,11 @@ export async function makeServer(pool, settings) {
         return respond(res, validResponse(route, await auth.route(route.id, req, url.searchParams, body)), trace);
       }
 
-      const result = await transaction(pool, null, async tx => {
+      let initialEpoch;
+      const execute = () => transaction(pool, null, async tx => {
         const session = await auth.load(tx, req, write);
+        initialEpoch ??= session.row.epoch;
+        if (initialEpoch !== session.row.epoch) fail(409, 'SESSION_CONTEXT_CHANGED');
         if (route.id === 'get_v1_session') return success(await auth.sessionView(tx, session));
         if (write) {
           auth.requireOrigin(req);
@@ -118,7 +122,26 @@ export async function makeServer(pool, settings) {
           [tenant, member, route.id, keyHash, bodyHash, responseBox, plus(clock(), 86400000)]);
         return materializeIntent(ctx, response);
       });
-      respond(res, validResponse(route, result), trace);
+      let result = validResponse(route, await execute());
+      const stream = route.id === 'get_v1_runs_id' &&
+        req.headers.accept?.split(',').some(type => type.trim() === 'application/x-ndjson');
+      if (!stream) return respond(res, result, trace);
+
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff', 'X-Trace-Id': trace });
+      const until = Date.now() + 15000;
+      let sentSeq = -1;
+      while (!res.destroyed) {
+        if (result.body.last_seq !== sentSeq) {
+          sentSeq = result.body.last_seq;
+          if (!res.write(JSON.stringify(result.body) + '\n')) break;
+        }
+        if (!['QUEUED','RUNNING'].includes(result.body.run_state) || Date.now() >= until) break;
+        await delay(500);
+        if (res.destroyed) return;
+        result = validResponse(route, await execute());
+      }
+      res.end();
     } catch (error) {
       if (!res.headersSent) respond(res, errorResponse(error, trace), trace);
       else res.destroy();

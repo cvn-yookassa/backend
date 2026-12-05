@@ -348,15 +348,25 @@ test('PostgreSQL and HTTP OrderRescue acceptance', async t => {
 
   let b31;
   await scenario('UC-02, UC-03 read-only run snapshots and request replay', async () => {
-    const payload = { kind: 'scan_exceptions', period: 'today' };
+    const payload = { kind: 'scan_exceptions', period: 'today', request_text: 'Проверить A18' };
     const first = await mutation('/v1/runs', alphaManager, payload, { key: 'same-run' });
     const replay = await mutation('/v1/runs', alphaManager, payload, { key: 'same-run' });
     assert.equal(first.status, 202, JSON.stringify(first.body));
     assert.deepEqual(first.body, replay.body);
+    const history = await request('/v1/runs', alphaManager);
+    assert.equal(history.body[0].name, payload.request_text);
+    assert.equal(history.body[0].id, first.body.run_id);
+    assert.ok(!(await request('/v1/runs', betaManager)).body.some(item => item.id === first.body.run_id));
     assert.equal((await mutation('/v1/runs', alphaManager, { ...payload, period: 'yesterday' }, { key: 'same-run' })).status, 409);
     await scanTick({ clock, pool: scan, integrations: ports });
     const r = (await request('/v1/runs/' + first.body.run_id, alphaManager)).body;
     assert.equal(r.run_state, 'COMPLETE');
+    const streamed = await fetch(base + '/v1/runs/' + first.body.run_id, {
+      headers: { cookie: alphaManager.cookie, accept: 'application/x-ndjson, application/json;q=0.9' }
+    });
+    assert.equal(streamed.headers.get('content-type'), 'application/x-ndjson');
+    assert.deepEqual(JSON.parse((await streamed.text()).trim()), r);
+    assert.ok(!(await request('/v1/runs', alphaOwner)).body.some(item => item.id === first.body.run_id));
     assert.deepEqual(r.cases.map(item => item.order_ref), ['A17','A18','A19']);
     const b = await run(betaManager);
     assert.equal(b.cases[0].order_ref, 'B31');

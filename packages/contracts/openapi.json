@@ -719,6 +719,66 @@
             }
           }
         }
+      },
+      "get": {
+        "operationId": "get_v1_runs",
+        "x-access": "viewer+",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Результат",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "name",
+                      "time"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "time": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Ошибка API или отказ авторизации. Страницы OIDC могут показывать HTML.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/runs/{id}": {
@@ -3855,6 +3915,10 @@
           },
           "filters": {
             "$ref": "#/components/schemas/Filter"
+          },
+          "request_text": {
+            "type": "string",
+            "maxLength": 2000
           }
         },
         "additionalProperties": false,
@@ -3872,6 +3936,10 @@
           },
           "period": {
             "$ref": "#/components/schemas/PeriodChoice"
+          },
+          "request_text": {
+            "type": "string",
+            "maxLength": 2000
           }
         },
         "additionalProperties": false,
