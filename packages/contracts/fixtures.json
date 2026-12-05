@@ -1,0 +1,1086 @@
+{
+  "version": "1.4.1",
+  "clock": "2026-12-05T18:00:00Z",
+  "timezone": "Europe/Moscow",
+  "currency": "RUB",
+  "headers_for_demo_write": {
+    "X-Session-Epoch": "4",
+    "X-CSRF-Token": "test-csrf",
+    "Idempotency-Key": "test-independent-action"
+  },
+  "scenarios": [
+    {
+      "order": "A17",
+      "tenant": "alpha",
+      "amount_minor": 429000,
+      "previous_payment": "canceled",
+      "reservation": "active",
+      "expected": "ISSUE_PAYMENT"
+    },
+    {
+      "order": "A18",
+      "tenant": "alpha",
+      "payment": "succeeded",
+      "store_payment": "waiting",
+      "correlation": "verified",
+      "expected": "FIX_ORDER"
+    },
+    {
+      "order": "A19",
+      "tenant": "alpha",
+      "amount_minor": 429000,
+      "requested_minor": 150000,
+      "expected_remaining_minor": 279000,
+      "expected": "REFUND"
+    },
+    {
+      "order": "A20",
+      "tenant": "alpha",
+      "expected": "CLEAR"
+    },
+    {
+      "order": "B31",
+      "tenant": "beta",
+      "amount_minor": 690000,
+      "requested_minor": 90000,
+      "receipt_lines_minor": [
+        90000,
+        600000
+      ],
+      "expected_remaining_minor": 600000,
+      "approver": "owner",
+      "expected": "REFUND"
+    },
+    {
+      "order": "B32",
+      "tenant": "beta",
+      "refund_requested": false,
+      "external_warehouse_available": false,
+      "expected_initial": "CLEAR",
+      "expected_after_skill_and_publication": "MANUAL_REVIEW"
+    }
+  ],
+  "http_examples": [
+    {
+      "id": "alpha_session",
+      "method": "GET",
+      "path_template": "/v1/session",
+      "status": 200,
+      "response": {
+        "active_tenant": "alpha",
+        "memberships": [
+          {
+            "tenant_ref": "alpha",
+            "label": "Alpha Fashion",
+            "role": "manager"
+          },
+          {
+            "tenant_ref": "beta",
+            "label": "Beta Gadgets",
+            "role": "manager"
+          }
+        ],
+        "role": "manager",
+        "session_epoch": 4,
+        "environment": "demo",
+        "csrf_token": "test-csrf"
+      }
+    },
+    {
+      "id": "alpha_start",
+      "method": "POST",
+      "path_template": "/v1/runs",
+      "status": 202,
+      "response": {
+        "run_id": "run_a1",
+        "state": "QUEUED",
+        "poll_after_ms": 600
+      },
+      "request": {
+        "kind": "scan_exceptions",
+        "period": {
+          "from": "2026-12-04T21:00:00Z",
+          "to": "2026-12-05T21:00:00Z"
+        }
+      }
+    },
+    {
+      "id": "alpha_complete",
+      "method": "GET",
+      "path_template": "/v1/runs/{id}",
+      "status": 200,
+      "response": {
+        "run_id": "run_a1",
+        "run_state": "COMPLETE",
+        "snapshot_ref": "snap_a1",
+        "before_seq": 23,
+        "evidence_limit": 10,
+        "evidence_policy_version": 1,
+        "source_coverage": [
+          {
+            "source": "orders",
+            "status": "complete",
+            "checked_at": "2026-12-05T18:00:00Z"
+          },
+          {
+            "source": "payments",
+            "status": "complete",
+            "checked_at": "2026-12-05T18:00:00Z"
+          },
+          {
+            "source": "stock",
+            "status": "complete",
+            "checked_at": "2026-12-05T18:00:00Z"
+          }
+        ],
+        "totals": {
+          "eligible_orders": 4,
+          "checked_orders": 4,
+          "exception_orders": 3
+        },
+        "comparison": {
+          "source": "scenario_example",
+          "pair_count": 1,
+          "protocol": "diagnosis_v1",
+          "manual": {
+            "active_seconds": 400,
+            "human_steps": 12
+          },
+          "assisted": {
+            "active_seconds": 100,
+            "human_steps": 3
+          },
+          "delta_seconds": 300,
+          "reduction_pct": 75
+        },
+        "cases": [
+          {
+            "case_id": "case_a17",
+            "order_ref": "A17",
+            "reason_codes": [
+              "PAYMENT_MISSING"
+            ]
+          },
+          {
+            "case_id": "case_a18",
+            "order_ref": "A18",
+            "reason_codes": [
+              "STORE_STATUS_DIFFERS"
+            ]
+          },
+          {
+            "case_id": "case_a19",
+            "order_ref": "A19",
+            "reason_codes": [
+              "REFUND_REQUESTED"
+            ]
+          }
+        ],
+        "events": [
+          {
+            "seq": 1,
+            "stage_code": "COMPLETE",
+            "occurred_at": "2026-12-05T18:00:00Z"
+          }
+        ],
+        "last_seq": 1,
+        "next_cursor": null,
+        "ui": {
+          "ui_version": "ui.v1",
+          "component": "case_list"
+        }
+      },
+      "path_params": {
+        "id": "run_a1"
+      }
+    },
+    {
+      "id": "alpha_stock_timeout",
+      "method": "GET",
+      "path_template": "/v1/runs/{id}",
+      "status": 200,
+      "response": {
+        "run_id": "run_a2",
+        "run_state": "PARTIAL",
+        "snapshot_ref": "snap_a2",
+        "before_seq": 24,
+        "evidence_limit": 10,
+        "evidence_policy_version": 1,
+        "source_coverage": [
+          {
+            "source": "orders",
+            "status": "complete",
+            "checked_at": "2026-12-05T18:00:00Z"
+          },
+          {
+            "source": "payments",
+            "status": "complete",
+            "checked_at": "2026-12-05T18:00:00Z"
+          },
+          {
+            "source": "stock",
+            "status": "partial",
+            "checked_at": "2026-12-05T18:00:00Z",
+            "reason_code": "STOCK_TIMEOUT"
+          }
+        ],
+        "totals": {
+          "eligible_orders": 4,
+          "checked_orders": 3,
+          "exception_orders": 2
+        },
+        "comparison": {
+          "source": "unavailable",
+          "pair_count": 0,
+          "protocol": "diagnosis_v1",
+          "manual": null,
+          "assisted": null,
+          "delta_seconds": null,
+          "reduction_pct": null
+        },
+        "cases": [
+          {
+            "case_id": "case_a18",
+            "order_ref": "A18",
+            "reason_codes": [
+              "STORE_STATUS_DIFFERS"
+            ]
+          },
+          {
+            "case_id": "case_a19",
+            "order_ref": "A19",
+            "reason_codes": [
+              "REFUND_REQUESTED"
+            ]
+          }
+        ],
+        "events": [
+          {
+            "seq": 1,
+            "stage_code": "PARTIAL",
+            "occurred_at": "2026-12-05T18:00:00Z"
+          }
+        ],
+        "last_seq": 1,
+        "next_cursor": null,
+        "ui": {
+          "ui_version": "ui.v1",
+          "component": "case_list"
+        }
+      },
+      "path_params": {
+        "id": "run_a2"
+      }
+    },
+    {
+      "id": "beta_manager_case",
+      "method": "GET",
+      "path_template": "/v1/cases/{id}",
+      "status": 200,
+      "response": {
+        "case_id": "case_b31",
+        "case_version": 8,
+        "order_ref": "B31",
+        "facts": [
+          {
+            "fact_ref": "f_b31",
+            "source": "payments",
+            "fact_code": "PAYMENT_SUCCEEDED",
+            "object_ref": "pay_b31",
+            "amount_minor": 690000,
+            "currency": "RUB",
+            "checked_at": "2026-12-05T18:00:00Z"
+          }
+        ],
+        "possible_actions": [
+          "REFUND"
+        ],
+        "checked_at": "2026-12-05T18:00:00Z",
+        "reason_codes": [
+          "REFUND_REQUESTED"
+        ],
+        "subject": {
+          "customer": {
+            "state": "masked",
+            "value": "Власов Е."
+          },
+          "phone": {
+            "state": "masked",
+            "value": "+7 (999) ХХХ ХХ-31"
+          }
+        },
+        "refund_requests": [
+          {
+            "payment_ref": "pay_b31",
+            "refund_request_ref": "rr_b31_1",
+            "available_minor": 690000,
+            "requested_minor": 90000,
+            "currency": "RUB"
+          }
+        ],
+        "ui": {
+          "ui_version": "ui.v1",
+          "component": "fact_card"
+        }
+      },
+      "path_params": {
+        "id": "case_b31"
+      }
+    },
+    {
+      "id": "beta_viewer_case",
+      "method": "GET",
+      "path_template": "/v1/cases/{id}",
+      "status": 200,
+      "response": {
+        "case_id": "case_b31",
+        "case_version": 8,
+        "order_ref": "B31",
+        "facts": [
+          {
+            "fact_ref": "f_b31",
+            "source": "payments",
+            "fact_code": "PAYMENT_SUCCEEDED",
+            "object_ref": "pay_b31",
+            "amount_minor": 690000,
+            "currency": "RUB",
+            "checked_at": "2026-12-05T18:00:00Z"
+          }
+        ],
+        "possible_actions": [],
+        "checked_at": "2026-12-05T18:00:00Z",
+        "reason_codes": [
+          "REFUND_REQUESTED"
+        ],
+        "subject": {
+          "customer": {
+            "state": "hidden"
+          },
+          "phone": {
+            "state": "hidden"
+          }
+        },
+        "refund_requests": [],
+        "ui": {
+          "ui_version": "ui.v1",
+          "component": "fact_card"
+        }
+      },
+      "path_params": {
+        "id": "case_b31"
+      }
+    },
+    {
+      "id": "manager_prepares_for_owner",
+      "method": "POST",
+      "path_template": "/v1/cases/{id}/intents",
+      "status": 201,
+      "response": {
+        "intent_id": "int_b31",
+        "version": 1,
+        "intent_state": "PREPARED",
+        "preview": {
+          "type": "REFUND",
+          "order_ref": "B31",
+          "amount_minor": 90000,
+          "currency": "RUB"
+        },
+        "policy_version": 2,
+        "eligible_role": "owner",
+        "expires_at": "2026-12-05T18:15:00Z"
+      },
+      "path_params": {
+        "id": "case_b31"
+      },
+      "request": {
+        "type": "REFUND",
+        "expected_case_version": 8,
+        "payment_ref": "pay_b31",
+        "refund_request_ref": "rr_b31_1",
+        "mode": "partial",
+        "requested_minor": 90000
+      }
+    },
+    {
+      "id": "owner_reads_handoff",
+      "method": "GET",
+      "path_template": "/v1/intents/{id}",
+      "status": 200,
+      "response": {
+        "intent_id": "int_b31",
+        "version": 1,
+        "intent_state": "PREPARED",
+        "provider_kind": "refund",
+        "provider_state": null,
+        "observed_at": "2026-12-05T18:00:00Z",
+        "next_action": "approve_intent",
+        "preview": {
+          "type": "REFUND",
+          "order_ref": "B31",
+          "amount_minor": 90000,
+          "currency": "RUB"
+        },
+        "ui": {
+          "ui_version": "ui.v1",
+          "component": "action_card",
+          "case_id": "case_b31",
+          "snapshot_version": 8,
+          "primary_action": {
+            "kind": "approve_intent",
+            "intent_id": "int_b31",
+            "intent_version": 1,
+            "label": "Вернуть 900 ₽",
+            "action_token": "test-owner-only",
+            "expires_at": "2026-12-05T18:15:00Z"
+          }
+        }
+      },
+      "path_params": {
+        "id": "int_b31"
+      }
+    },
+    {
+      "id": "owner_approves",
+      "method": "POST",
+      "path_template": "/v1/intents/{id}/approve",
+      "status": 202,
+      "response": {
+        "intent_id": "int_b31",
+        "intent_state": "APPROVED",
+        "version": 2
+      },
+      "path_params": {
+        "id": "int_b31"
+      },
+      "request": {
+        "action_token": "test-owner-only"
+      }
+    },
+    {
+      "id": "refund_unknown",
+      "method": "GET",
+      "path_template": "/v1/intents/{id}",
+      "status": 200,
+      "response": {
+        "intent_id": "int_b31",
+        "version": 3,
+        "intent_state": "UNKNOWN",
+        "provider_kind": "refund",
+        "provider_state": null,
+        "observed_at": "2026-12-05T18:00:00Z",
+        "next_action": "reconcile",
+        "preview": {
+          "type": "REFUND",
+          "order_ref": "B31",
+          "amount_minor": 90000,
+          "currency": "RUB"
+        },
+        "ui": {
+          "ui_version": "ui.v1",
+          "component": "outcome"
+        }
+      },
+      "path_params": {
+        "id": "int_b31"
+      }
+    },
+    {
+      "id": "refund_submitted",
+      "method": "GET",
+      "path_template": "/v1/intents/{id}",
+      "status": 200,
+      "response": {
+        "intent_id": "int_b31",
+        "version": 4,
+        "intent_state": "SUBMITTED",
+        "provider_kind": "refund",
+        "provider_state": "pending",
+        "observed_at": "2026-12-05T18:00:00Z",
+        "next_action": "reconcile",
+        "preview": {
+          "type": "REFUND",
+          "order_ref": "B31",
+          "amount_minor": 90000,
+          "currency": "RUB"
+        },
+        "ui": {
+          "ui_version": "ui.v1",
+          "component": "outcome"
+        },
+        "object_ref": "refund_b31"
+      },
+      "path_params": {
+        "id": "int_b31"
+      }
+    },
+    {
+      "id": "refund_succeeded",
+      "method": "GET",
+      "path_template": "/v1/intents/{id}",
+      "status": 200,
+      "response": {
+        "intent_id": "int_b31",
+        "version": 5,
+        "intent_state": "SUCCEEDED",
+        "provider_kind": "refund",
+        "provider_state": "succeeded",
+        "observed_at": "2026-12-05T18:00:00Z",
+        "next_action": null,
+        "preview": {
+          "type": "REFUND",
+          "order_ref": "B31",
+          "amount_minor": 90000,
+          "currency": "RUB"
+        },
+        "ui": {
+          "ui_version": "ui.v1",
+          "component": "outcome"
+        },
+        "object_ref": "refund_b31"
+      },
+      "path_params": {
+        "id": "int_b31"
+      }
+    },
+    {
+      "id": "beta_audit",
+      "method": "GET",
+      "path_template": "/v1/evidence/audit",
+      "status": 200,
+      "response": {
+        "case_ref": "case_b31",
+        "run_ref": "run_b2",
+        "source": "audit",
+        "before_seq": 153,
+        "limit": 1,
+        "has_older_authorized_events": true,
+        "items": [
+          {
+            "seq": 149,
+            "source_event_ref": "ev149",
+            "kind": "refund_approved",
+            "actor_role": "owner",
+            "operation_ref": "int_b31",
+            "refund_request_ref": "rr_b31_1",
+            "observed_at": "2026-12-05T18:00:00Z"
+          }
+        ]
+      },
+      "query": {
+        "run_id": "run_b2",
+        "case_id": "case_b31",
+        "limit": 1,
+        "before_seq": 153
+      }
+    },
+    {
+      "id": "archive_after_expiry",
+      "method": "GET",
+      "path_template": "/v1/intents/{id}",
+      "status": 200,
+      "response": {
+        "intent_id": "int_b31",
+        "version": 3,
+        "intent_state": "EXPIRED",
+        "provider_kind": "refund",
+        "provider_state": null,
+        "observed_at": "2026-12-05T18:00:00Z",
+        "next_action": null,
+        "preview": {
+          "type": "REFUND",
+          "order_ref": "B31",
+          "amount_minor": 90000,
+          "currency": "RUB"
+        },
+        "ui": {
+          "ui_version": "ui.v1",
+          "component": "outcome"
+        }
+      },
+      "path_params": {
+        "id": "int_b31"
+      }
+    },
+    {
+      "id": "error_401",
+      "method": "POST",
+      "path_template": "/v1/intents/{id}/approve",
+      "status": 401,
+      "response": {
+        "code": "SESSION_EXPIRED",
+        "field": null,
+        "trace_id": "tr_fixture",
+        "retryable": false,
+        "refresh_ref": null
+      },
+      "path_params": {
+        "id": "int_b31"
+      }
+    },
+    {
+      "id": "error_403",
+      "method": "POST",
+      "path_template": "/v1/intents/{id}/approve",
+      "status": 403,
+      "response": {
+        "code": "APPROVER_REQUIRED",
+        "field": null,
+        "trace_id": "tr_fixture",
+        "retryable": false,
+        "refresh_ref": null
+      },
+      "path_params": {
+        "id": "int_b31"
+      }
+    },
+    {
+      "id": "error_404",
+      "method": "POST",
+      "path_template": "/v1/intents/{id}/approve",
+      "status": 404,
+      "response": {
+        "code": "OBJECT_NOT_FOUND",
+        "field": null,
+        "trace_id": "tr_fixture",
+        "retryable": false,
+        "refresh_ref": null
+      },
+      "path_params": {
+        "id": "int_b31"
+      }
+    },
+    {
+      "id": "error_409",
+      "method": "POST",
+      "path_template": "/v1/intents/{id}/approve",
+      "status": 409,
+      "response": {
+        "code": "SESSION_CONTEXT_CHANGED",
+        "field": null,
+        "trace_id": "tr_fixture",
+        "retryable": false,
+        "refresh_ref": null
+      },
+      "path_params": {
+        "id": "int_b31"
+      }
+    },
+    {
+      "id": "error_410",
+      "method": "POST",
+      "path_template": "/v1/intents/{id}/approve",
+      "status": 410,
+      "response": {
+        "code": "INTENT_EXPIRED",
+        "field": null,
+        "trace_id": "tr_fixture",
+        "retryable": false,
+        "refresh_ref": null
+      },
+      "path_params": {
+        "id": "int_b31"
+      }
+    },
+    {
+      "id": "error_412",
+      "method": "POST",
+      "path_template": "/v1/intents/{id}/approve",
+      "status": 412,
+      "response": {
+        "code": "VERSION_CHANGED",
+        "field": null,
+        "trace_id": "tr_fixture",
+        "retryable": false,
+        "refresh_ref": null
+      },
+      "path_params": {
+        "id": "int_b31"
+      }
+    },
+    {
+      "id": "error_422",
+      "method": "POST",
+      "path_template": "/v1/intents/{id}/approve",
+      "status": 422,
+      "response": {
+        "code": "INVALID_FIELD",
+        "field": null,
+        "trace_id": "tr_fixture",
+        "retryable": false,
+        "refresh_ref": null
+      },
+      "path_params": {
+        "id": "int_b31"
+      }
+    },
+    {
+      "id": "error_428",
+      "method": "POST",
+      "path_template": "/v1/intents/{id}/approve",
+      "status": 428,
+      "response": {
+        "code": "SESSION_EPOCH_REQUIRED",
+        "field": null,
+        "trace_id": "tr_fixture",
+        "retryable": false,
+        "refresh_ref": null
+      },
+      "path_params": {
+        "id": "int_b31"
+      }
+    },
+    {
+      "id": "error_429",
+      "method": "POST",
+      "path_template": "/v1/intents/{id}/approve",
+      "status": 429,
+      "response": {
+        "code": "RATE_LIMIT",
+        "field": null,
+        "trace_id": "tr_fixture",
+        "retryable": false,
+        "refresh_ref": null
+      },
+      "path_params": {
+        "id": "int_b31"
+      }
+    },
+    {
+      "id": "error_503",
+      "method": "POST",
+      "path_template": "/v1/intents/{id}/approve",
+      "status": 503,
+      "response": {
+        "code": "SOURCE_UNAVAILABLE",
+        "field": null,
+        "trace_id": "tr_fixture",
+        "retryable": false,
+        "refresh_ref": null
+      },
+      "path_params": {
+        "id": "int_b31"
+      }
+    },
+    {
+      "id": "flow_draft",
+      "method": "PUT",
+      "path_template": "/v1/response-flows/{key}/draft",
+      "status": 200,
+      "response": {
+        "revision": 1,
+        "definition": {
+          "version": 1,
+          "entry": "start",
+          "nodes": [
+            {
+              "id": "start",
+              "kind": "start",
+              "ref": "start"
+            },
+            {
+              "id": "order",
+              "kind": "read",
+              "ref": "order"
+            },
+            {
+              "id": "q",
+              "kind": "condition",
+              "ref": "refund_requested"
+            },
+            {
+              "id": "yes",
+              "kind": "response",
+              "ref": "refund_preview"
+            },
+            {
+              "id": "no",
+              "kind": "response",
+              "ref": "order_status"
+            }
+          ],
+          "edges": [
+            {
+              "from": "start",
+              "port": "next",
+              "to": "order"
+            },
+            {
+              "from": "order",
+              "port": "next",
+              "to": "q"
+            },
+            {
+              "from": "q",
+              "port": "yes",
+              "to": "yes"
+            },
+            {
+              "from": "q",
+              "port": "no",
+              "to": "no"
+            }
+          ]
+        }
+      },
+      "path_params": {
+        "key": "order_triage"
+      },
+      "request": {
+        "definition": {
+          "version": 1,
+          "entry": "start",
+          "nodes": [
+            {
+              "id": "start",
+              "kind": "start",
+              "ref": "start"
+            },
+            {
+              "id": "order",
+              "kind": "read",
+              "ref": "order"
+            },
+            {
+              "id": "q",
+              "kind": "condition",
+              "ref": "refund_requested"
+            },
+            {
+              "id": "yes",
+              "kind": "response",
+              "ref": "refund_preview"
+            },
+            {
+              "id": "no",
+              "kind": "response",
+              "ref": "order_status"
+            }
+          ],
+          "edges": [
+            {
+              "from": "start",
+              "port": "next",
+              "to": "order"
+            },
+            {
+              "from": "order",
+              "port": "next",
+              "to": "q"
+            },
+            {
+              "from": "q",
+              "port": "yes",
+              "to": "yes"
+            },
+            {
+              "from": "q",
+              "port": "no",
+              "to": "no"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "skill_draft",
+      "method": "PUT",
+      "path_template": "/v1/skills/{id}/draft",
+      "status": 200,
+      "response": {
+        "id": "warehouse",
+        "package": "warehouse-availability@1.0.0",
+        "draft_revision": 1,
+        "active_revision": null,
+        "checked": false,
+        "capability_version": 1
+      },
+      "path_params": {
+        "id": "warehouse"
+      },
+      "request": {
+        "package": "warehouse-availability@1.0.0",
+        "bindings": {
+          "warehouse_api": {
+            "source": "env",
+            "name": "ORDERRESCUE_BETA_WAREHOUSE_API_KEY"
+          }
+        }
+      }
+    },
+    {
+      "id": "dashboard_example",
+      "method": "GET",
+      "path_template": "/v1/dashboard",
+      "status": 200,
+      "response": {
+        "dashboard_id": "dash_alpha",
+        "run_id": "run_a1",
+        "revision": 1,
+        "snapshot_at": "2026-12-05T18:00:00Z",
+        "totals": {
+          "eligible_orders": 4,
+          "checked_orders": 4,
+          "exception_orders": 3
+        },
+        "comparison": {
+          "source": "scenario_example",
+          "pair_count": 1,
+          "protocol": "diagnosis_v1",
+          "manual": {
+            "active_seconds": 400,
+            "human_steps": 12
+          },
+          "assisted": {
+            "active_seconds": 100,
+            "human_steps": 3
+          },
+          "delta_seconds": 300,
+          "reduction_pct": 75
+        },
+        "source_coverage": [
+          {
+            "source": "orders",
+            "status": "complete",
+            "checked_at": "2026-12-05T18:00:00Z"
+          },
+          {
+            "source": "payments",
+            "status": "complete",
+            "checked_at": "2026-12-05T18:00:00Z"
+          },
+          {
+            "source": "stock",
+            "status": "complete",
+            "checked_at": "2026-12-05T18:00:00Z"
+          }
+        ],
+        "spec": {
+          "schema_version": 1,
+          "widgets": [
+            {
+              "kind": "comparison",
+              "metric_code": "active_seconds",
+              "view_kind": "summary"
+            }
+          ]
+        },
+        "ui": {
+          "ui_version": "ui.v1",
+          "component": "dashboard"
+        }
+      },
+      "query": {
+        "run_id": "run_a1"
+      }
+    },
+    {
+      "id": "profile_check",
+      "method": "POST",
+      "path_template": "/v1/connections/check",
+      "status": 200,
+      "response": {
+        "check_ref": "chk_a1",
+        "mapping_errors": [],
+        "capabilities": [
+          {
+            "code": "ISSUE_PAYMENT",
+            "advertised": true,
+            "verified": false,
+            "checked_at": "2026-12-05T18:00:00Z",
+            "reason_code": "TEST_PENDING"
+          }
+        ],
+        "schema_hash": "fixture-schema-hash",
+        "checked_at": "2026-12-05T18:00:00Z"
+      },
+      "request": {
+        "source_kind": "json",
+        "preset": "alpha",
+        "source_ref": "src_alpha",
+        "environment": "test"
+      }
+    },
+    {
+      "id": "receipt_lookup",
+      "method": "GET",
+      "path_template": "/v1/cases/{id}/receipts",
+      "status": 200,
+      "response": {
+        "state": "available",
+        "items": [
+          {
+            "receipt_ref": "receipt_b31",
+            "object_ref": "refund_b31",
+            "kind": "refund",
+            "status": "succeeded"
+          }
+        ],
+        "checked_at": "2026-12-05T18:00:00Z",
+        "reason_code": null
+      },
+      "path_params": {
+        "id": "case_b31"
+      },
+      "query": {
+        "object_ref": "refund_b31"
+      }
+    },
+    {
+      "id": "provider_check",
+      "method": "POST",
+      "path_template": "/v1/ai/providers/{id}/revisions/{rev}/check",
+      "status": 200,
+      "response": {
+        "status": "READY",
+        "check_ref": "chk_model_b",
+        "reason_code": null
+      },
+      "path_params": {
+        "id": "provider_b",
+        "rev": 2
+      },
+      "request": {}
+    },
+    {
+      "id": "graph_preview",
+      "method": "POST",
+      "path_template": "/v1/response-flows/{key}/preview",
+      "status": 200,
+      "response": {
+        "preview_id": "preview_b1",
+        "definition_hash": "fixture-graph-sha",
+        "path": [
+          "start",
+          "order",
+          "q",
+          "yes"
+        ],
+        "outcome_code": "refund_preview",
+        "ui": {
+          "ui_version": "ui.v1",
+          "component": "fact_card"
+        }
+      },
+      "path_params": {
+        "key": "order_triage"
+      },
+      "request": {
+        "draft_revision": 1,
+        "snapshot_ref": "snap_b31"
+      }
+    },
+    {
+      "id": "evidence_policy",
+      "method": "PUT",
+      "path_template": "/v1/evidence/policy",
+      "status": 200,
+      "response": {
+        "depth": 10,
+        "version": 2
+      },
+      "request": {
+        "depth": 10
+      }
+    }
+  ]
+}

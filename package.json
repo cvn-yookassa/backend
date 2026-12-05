@@ -1,0 +1,21 @@
+{
+  "name": "@cvn-yookassa/orderrescue-backend",
+  "version": "1.4.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node apps/main.ts",
+    "migrate": "node apps/main.ts migrate",
+    "seed": "node apps/main.ts seed",
+    "test": "node --test tests/domain/*.test.ts",
+    "test:postgres": "node scripts/test-postgres.mjs"
+  },
+  "dependencies": {
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "pg": "8.22.0"
+  }
+}

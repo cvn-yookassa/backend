@@ -1,0 +1,85 @@
+{
+  "contract": "1.4.1",
+  "profile": "autonomous",
+  "database": "PostgreSQL 17.9",
+  "local_provider_doubles": true,
+  "fixture_clock": "2026-12-05T18:00:00.000Z",
+  "external_stand": "pending",
+  "checks": [
+    {
+      "label": "UC-00 OIDC, ticket consumption and logout",
+      "status": "passed",
+      "trace_id": "8142be27-bdae-44b7-8be1-7a77313ef4c0"
+    },
+    {
+      "label": "UC-01 live PostgreSQL RLS and context change",
+      "status": "passed",
+      "trace_id": "5d5734e3-30ba-457a-876a-720e4e3f2773"
+    },
+    {
+      "label": "UC-02, UC-03 read-only run snapshots and request replay",
+      "status": "passed",
+      "trace_id": "54c6897f-f199-42cf-9291-0a2b7af77bc7"
+    },
+    {
+      "label": "UC-06 B31 manager handoff, archive gate and refund balance",
+      "status": "passed",
+      "trace_id": "9e48dd13-d6eb-421a-8828-9baf139a2142"
+    },
+    {
+      "label": "UC-07 receipt filter, visibility and all pages",
+      "status": "passed",
+      "trace_id": "c4a545fb-1cce-43c4-aa09-ac39220d11a5"
+    },
+    {
+      "label": "UC-04 one order lock shared by invoice and payment; UC-08 send once",
+      "status": "passed",
+      "trace_id": "4a0ce8e1-cc6c-4382-80db-2eb03f0d8c07"
+    },
+    {
+      "label": "UC-05 order correction is verified by reading the store",
+      "status": "passed",
+      "trace_id": "6aa74b35-7da0-463a-a768-cfe1ab30e5f4"
+    },
+    {
+      "label": "UC-06 A19 manager completes a partial refund",
+      "status": "passed",
+      "trace_id": "7ea04d40-d5e5-479c-951a-a5e36d93c2a5"
+    },
+    {
+      "label": "UC-06, UC-09 concurrent reservations and restart after dispatch",
+      "status": "passed",
+      "trace_id": "63879ccb-1752-4080-98a5-31455803de1f"
+    },
+    {
+      "label": "UC-09 expired authorization stays unsent with late archive receipt",
+      "status": "passed",
+      "trace_id": "650d6966-72e7-44ff-a589-daf74e47783f"
+    },
+    {
+      "label": "UC-10, UC-11 configuration, commands and run-bound dashboard",
+      "status": "passed",
+      "trace_id": "b449b85f-7f21-42cb-b16d-7a1a0a3fc992"
+    },
+    {
+      "label": "UC-12, UC-16 audit visibility, snapshot cutoff and limits",
+      "status": "passed",
+      "trace_id": "184f8608-5af1-4ced-ae3a-9dd1b01ee2c9"
+    },
+    {
+      "label": "UC-13 provider revisions and activation",
+      "status": "passed",
+      "trace_id": "0e178f68-a585-466a-8889-f8b75255e1c6"
+    },
+    {
+      "label": "UC-14, UC-15 graph preview, external stock and disabled tool",
+      "status": "passed",
+      "trace_id": "52a1a959-f290-4bab-a3cc-3222c85bfb91"
+    },
+    {
+      "label": "UC-02 source imports preserve identity and reject previous versions",
+      "status": "passed",
+      "trace_id": null
+    }
+  ]
+}
