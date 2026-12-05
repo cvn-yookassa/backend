@@ -10,7 +10,7 @@ const bake = (name, value, age) => name + '=' + value + '; Path=/; Secure; HttpO
 const personas = ['alpha-manager', 'alpha-owner', 'alpha-viewer', 'beta-manager', 'beta-owner', 'beta-viewer', 'dual-manager'];
 const personaList = personas.map(persona_key => ({
   persona_key,
-  label: persona_key,
+  label: { alpha: 'Alpha Fashion', beta: 'Beta Gadgets', dual: 'Alpha Fashion и Beta Gadgets' }[persona_key.split('-')[0]],
   role: persona_key.split('-')[1]
 }));
 
