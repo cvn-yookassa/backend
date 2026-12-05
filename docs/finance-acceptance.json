@@ -110,28 +110,60 @@
     },
     {
       "check": "YooKassa MCP tool catalogue and single-shop test payment",
-      "profile": "external-public-mcp",
-      "status": "blocked",
-      "reason": "CREDENTIAL_NOT_CONFIGURED",
-      "trace_id": "47f590bb-a620-4e4a-a2a3-1c11f88b12b0",
+      "profile": "external-yookassa-hackathon",
+      "status": "passed",
+      "result_code": "TEST_PAYMENT_AND_RECEIPT_SUCCEEDED",
+      "checked_at": "2026-12-05T18:26:37.047Z",
+      "trace_id": "dae71f30-4a24-4240-a507-65b98cb07da9",
       "validation": [
         {
-          "kind": "unauthenticated_endpoint_probe",
-          "status": "passed",
-          "http_status": 401,
-          "checked_at": "2026-12-05T18:18:23.311Z"
-        },
-        {
           "kind": "authenticated_tool_catalogue",
-          "status": "blocked",
-          "invoked": false
+          "status": "passed",
+          "checked_at": "2026-12-05T18:23:24.814Z",
+          "trace_id": "c74bbc67-9ed9-4063-98dd-584b63a5daed",
+          "schema_hash": "2394d7e3b7814f7fc88af5aaff5b6e2f7e3a218c909b8f9c31bb3d766a2e5d14",
+          "tools": [
+            "create_invoice",
+            "create_payment",
+            "create_refund",
+            "get_invoice",
+            "get_payment",
+            "get_payments",
+            "get_receipts",
+            "get_refund",
+            "get_refunds"
+          ]
         },
         {
           "kind": "test_payment",
-          "status": "blocked",
-          "invoked": false
+          "status": "passed",
+          "mode": "test",
+          "shop_matched_to_dashboard": true,
+          "amount_minor": 1000,
+          "currency": "RUB",
+          "create_tool": "create_payment",
+          "create_status": "pending",
+          "confirmation": "yoomoney_test_wallet",
+          "read_tool": "get_payment",
+          "read_status": "succeeded"
+        },
+        {
+          "kind": "payment_receipt",
+          "status": "passed",
+          "read_tool": "get_receipts",
+          "read_status": "succeeded",
+          "same_payment": true,
+          "trace_id": "4893721d-1ed3-460a-9300-afd5ec184654"
         }
       ]
+    },
+    {
+      "check": "Deploy payment adapter against the YooKassa hackathon tool schemas",
+      "profile": "external-yookassa-hackathon-adapter",
+      "status": "failed",
+      "reason": "JSON_SCHEMA_2020_12_UNSUPPORTED",
+      "tool": "get_payments",
+      "detail": "The tool catalogue was readable. The adapter's schema validator rejected the provider's JSON Schema 2020-12 dialect. The successful payment and receipt checks used direct MCP tool calls."
     },
     {
       "check": "External warehouse and delivery",
