@@ -75,6 +75,7 @@ test('fiscal payloads reach the actual payment adapter wire for each supported o
 test('same OpenCode Go adapter validates both tool calls and JSON replies', async () => {
   const modelTarget = { ...target, credential_slot: 'model_api' };
   let requests = 0;
+  const sessions = new Set();
   const gateway = createOpenCodeGoGateway(createModelGateway, {
     lookup: async (_scope, revision) => revision === target.binding_revision ? {
       target: modelTarget, credential: { source: openCodeGoCredential }, base_url: openCodeGoBase, model_id: 'fixture-go'
@@ -84,6 +85,8 @@ test('same OpenCode Go adapter validates both tool calls and JSON replies', asyn
     requests++;
     assert.equal(url, openCodeGoBase + '/chat/completions');
     assert.equal(new Headers(request.headers).get('authorization'), 'Bearer synthetic-opencode');
+    assert.equal(new Headers(request.headers).get('user-agent'), 'OrderRescue/1.4.1');
+    sessions.add(new Headers(request.headers).get('x-opencode-session'));
     const body = JSON.parse(request.body);
     let response;
     if (body.tool_choice) {
@@ -100,4 +103,6 @@ test('same OpenCode Go adapter validates both tool calls and JSON replies', asyn
   const result = await gateway.check(scope, 'r1');
   assert.equal(result.data.status, 'READY');
   assert.equal(requests, 2);
+  assert.equal(sessions.size, 1);
+  assert.ok([...sessions][0]);
 });

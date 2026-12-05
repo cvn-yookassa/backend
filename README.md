@@ -127,6 +127,6 @@ order_ref,amount_minor,store_state,payment_state,reservation,refund_minor,create
 npm run probe:opencode-go
 ```
 
-В кабинете зарегистрируйте endpoint `https://opencode.ai/inference/go/openai/v1`, укажите ID модели для Chat Completions (например, `glm-5.3-flash`) и передайте ссылку `env:OPENCODE_GO_API_KEY` в поле учётных данных. Проверьте и активируйте ревизию. При запуске Compose из `deploy` передайте путь к backend `.env` через `--env-file`. Если явно задан `SCAN_EGRESS_HOSTS`, включите в него `opencode.ai`. [Документация Go](https://opencode.ai/docs/console/go/)
+В кабинете зарегистрируйте endpoint `https://opencode.ai/inference/go/openai/v1`, укажите ID модели для Chat Completions (например, `glm-5.3-flash`) и передайте ссылку `env:OPENCODE_GO_API_KEY` в поле учётных данных. Проверьте и активируйте ревизию. Адаптер отправляет собственный `User-Agent` и стабильный `x-opencode-session` для запросов одного разбора. При запуске Compose из `deploy` передайте путь к backend `.env` через `--env-file`. Если явно задан `SCAN_EGRESS_HOSTS`, включите в него `opencode.ai`. [Требования OpenCode Go](https://opencode.ai/docs/console/go/#where-can-i-use-it)
 
 Для сквозного прогона с ЮKassa, внешним складом и доставкой нужны активные тестовые привязки и проверенные возможности. Начните со сверки двух контуров командой `npm run probe -- .runtime/live.local.json` в `deploy`. Денежное действие проходит через согласование, проверенный архив и платёжного воркера. Сначала фиксируется статус операции, затем независимым чтением подтверждается чек.

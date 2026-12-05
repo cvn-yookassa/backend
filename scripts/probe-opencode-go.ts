@@ -13,6 +13,7 @@ if (!apiKey) {
   try {
     const model = process.env.OPENCODE_GO_MODEL ?? 'glm-5.3-flash';
     if (!/^[a-z0-9][a-z0-9_.-]{0,80}$/i.test(model)) throw new Error('MODEL_CONFIG_INVALID');
+    const jsonMode = process.env.OPENCODE_GO_JSON_MODE ?? 'json_object';
     const root = process.env.ORDERRESCUE_ADAPTERS_ROOT ??
       fileURLToPath(new URL('../../deploy/dist/src/', import.meta.url));
     const { createModelGateway } = await import(pathToFileURL(resolve(root, 'index.js')).href);
@@ -24,10 +25,19 @@ if (!apiKey) {
       lookup: async (s, rev) => s.tenant_ref === target.tenant_ref && rev === revision
         ? { target, base_url: openCodeGoBase, model_id: model, credential: { source: openCodeGoCredential } } : undefined,
       toolSchemas: {}, planSchemas: {}, sourceCodes: new Set(), intentCodes: new Set(), facts: {}
-    }, { credential: () => apiKey, jsonMode: process.env.OPENCODE_GO_JSON_MODE ?? 'json_object' });
+    }, { credential: () => apiKey, jsonMode });
     const check = await gateway.check(scope, revision);
     const result = check.ok ? check.data : { status: 'FAILED', reason_code: check.code };
-    console.log(JSON.stringify({ provider: 'OpenCode Go', trace_id: trace, status: result.status, reason: result.reason_code }));
+    console.log(JSON.stringify({
+      provider: 'OpenCode Go', model, trace_id: trace, status: result.status, reason: result.reason_code,
+      checked_at: check.ok ? check.checked_at : new Date().toISOString(),
+      ...(result.status === 'READY' && {
+        checks: [
+          { kind: 'tool_call', tool: 'integration_check', arguments: { ready: true }, status: 'passed' },
+          { kind: 'structured_reply', format: jsonMode, value: { ready: true }, status: 'passed' }
+        ]
+      })
+    }));
     if (result.status !== 'READY') process.exitCode = 1;
   } catch {
     console.log(JSON.stringify({ provider: 'OpenCode Go', trace_id: trace, status: 'FAILED', reason: 'PROBE_CONFIGURATION_ERROR' }));

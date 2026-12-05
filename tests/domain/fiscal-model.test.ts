@@ -25,13 +25,20 @@ test('fiscal arithmetic uses exact minor units and checks the approved total', (
 
 test('OpenCode Go adapter binds managed keys and JSON fallback to the documented endpoint', async () => {
   let options;
-  let sent;
+  const sent = [];
   const target = { tenant_ref: 'beta', environment: 'test', binding_revision: 'r1', endpoint_ref: 'ep', credential_slot: 'model_api' };
   const expected = { base_url: openCodeGoBase, credential: { source: openCodeGoCredential }, target };
   let binding = expected;
-  createOpenCodeGoGateway(opts => { options = opts; return {}; }, { lookup: async () => binding }, {
+  const gateway = createOpenCodeGoGateway(opts => {
+    options = opts;
+    const invoke = async () => opts.fetch(new URL(openCodeGoBase + '/chat/completions'), { body: JSON.stringify({
+      messages: [{ role: 'user', content: 'Synthetic payload' }],
+      response_format: { type: 'json_schema', json_schema: { schema: { type: 'object' } } }
+    }) });
+    return { async check() { await invoke(); return invoke(); }, generate: invoke };
+  }, { lookup: async () => binding }, {
     credential: () => 'synthetic-go-token', jsonMode: 'json_object', fetch: async (url, init) => {
-      sent = { url, redirect: init.redirect, body: JSON.parse(init.body) };
+      sent.push({ url, redirect: init.redirect, body: JSON.parse(init.body), headers: init.headers });
       return Response.json({ choices: [] });
     }
   });
@@ -41,14 +48,19 @@ test('OpenCode Go adapter binds managed keys and JSON fallback to the documented
   const credentials = await options.secrets.resolve(target);
   assert.equal(credentials.secret.toString(), 'synthetic-go-token');
   assert.match(credentials.secret_version, /^[0-9a-f]{64}$/);
-  await options.fetch(new URL(openCodeGoBase + '/chat/completions'), { body: JSON.stringify({
-    messages: [{ role: 'user', content: 'Synthetic payload' }],
-    response_format: { type: 'json_schema', json_schema: { schema: { type: 'object' } } }
-  }) });
-  assert.equal(sent.redirect, 'error');
-  assert.equal(sent.url, openCodeGoBase + '/chat/completions');
-  assert.deepEqual(sent.body.response_format, { type: 'json_object' });
-  assert.equal(sent.body.messages[0].role, 'system');
+  await gateway.check(target, 'r1');
+  assert.equal(sent[0].redirect, 'error');
+  assert.equal(sent[0].url, openCodeGoBase + '/chat/completions');
+  assert.deepEqual(sent[0].body.response_format, { type: 'json_object' });
+  assert.equal(sent[0].body.messages[0].role, 'system');
+  assert.equal(sent[0].headers.get('user-agent'), 'OrderRescue/1.4.1');
+  assert.ok(sent[0].headers.get('x-opencode-session'));
+  assert.equal(sent[0].headers.get('x-opencode-session'), sent[1].headers.get('x-opencode-session'));
+  const run = { tenant_ref: 'beta', run_ref: 'synthetic-run' };
+  await Promise.all([gateway.generate(run), gateway.generate({ ...run, tenant_ref: 'alpha' }), gateway.generate(run)]);
+  assert.equal(sent[2].headers.get('x-opencode-session'), sent[4].headers.get('x-opencode-session'));
+  assert.notEqual(sent[2].headers.get('x-opencode-session'), sent[3].headers.get('x-opencode-session'));
+  assert.ok(!sent[2].headers.get('x-opencode-session').includes(run.run_ref));
   await assert.rejects(() => options.fetch('https://wrong.example.test/chat/completions', {}));
   binding = { ...binding, credential: { source: 'other' } };
   await assert.rejects(() => options.secrets.resolve(target), { message: 'SECRET_REVOKED' });

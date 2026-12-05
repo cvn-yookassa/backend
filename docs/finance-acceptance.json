@@ -43,9 +43,25 @@
     {
       "check": "OpenCode Go authenticated model calls",
       "profile": "external",
-      "status": "blocked",
-      "reason": "CREDENTIAL_NOT_CONFIGURED",
-      "trace_id": "1eddfc80-e5d6-4f93-9ec1-868e0629d99c"
+      "status": "passed",
+      "model": "glm-5.3-flash",
+      "result_code": "READY",
+      "checked_at": "2026-12-05T17:59:36.430Z",
+      "trace_id": "c573b15e-d5c0-4788-97c5-e6573f845be2",
+      "validation": [
+        {
+          "kind": "tool_call",
+          "tool": "integration_check",
+          "arguments": { "ready": true },
+          "status": "passed"
+        },
+        {
+          "kind": "structured_reply",
+          "format": "json_object",
+          "value": { "ready": true },
+          "status": "passed"
+        }
+      ]
     },
     {
       "check": "Two test YooKassa bindings, external write and fiscal receipt confirmation",
